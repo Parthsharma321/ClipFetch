@@ -194,6 +194,32 @@ def _bootstrap_path() -> None:
         os.environ["PATH"] = os.pathsep.join(prepended + parts)
 
 
+def _install_no_window_patch() -> None:
+    """Ensure child processes (ffmpeg, ffprobe, deno, yt-dlp) never flash console windows on Windows."""
+    if os.name != "nt":
+        return
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    create_new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+    if getattr(subprocess.Popen, "_clipfetch_patched", False):
+        return
+    orig_init = subprocess.Popen.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        flags = kwargs.get("creationflags", 0) or 0
+        if not (flags & create_new_console):
+            kwargs["creationflags"] = flags | create_no_window
+            if kwargs.get("startupinfo") is None:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 0  # SW_HIDE
+                kwargs["startupinfo"] = si
+        return orig_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _patched_init  # type: ignore[method-assign]
+    subprocess.Popen._clipfetch_patched = True  # type: ignore[attr-defined]
+
+
+_install_no_window_patch()
 _bootstrap_path()
 
 

@@ -39,6 +39,34 @@ def _wait_for_server(port: int, timeout: float = 15.0) -> bool:
     return False
 
 
+def _hide_windows_console_popups() -> None:
+    """Prevent every child process (ffmpeg, ffprobe, deno, yt-dlp) from flashing a black console window on Windows."""
+    if sys.platform != "win32":
+        return
+    import subprocess
+
+    create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    create_new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+    if getattr(subprocess.Popen, "_clipfetch_patched", False):
+        return
+
+    orig_popen_init = subprocess.Popen.__init__
+
+    def _patched_popen_init(self, *args, **kwargs):
+        flags = kwargs.get("creationflags", 0) or 0
+        if not (flags & create_new_console):
+            kwargs["creationflags"] = flags | create_no_window
+            if kwargs.get("startupinfo") is None:
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 0  # SW_HIDE
+                kwargs["startupinfo"] = si
+        return orig_popen_init(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = _patched_popen_init  # type: ignore[method-assign]
+    subprocess.Popen._clipfetch_patched = True  # type: ignore[attr-defined]
+
+
 def _setup_safe_stdio() -> None:
     """In PyInstaller console=False builds, sys.stdout/sys.stderr are None, which crashes uvicorn logging."""
     if sys.stdout is not None and sys.stderr is not None:
@@ -92,6 +120,7 @@ def _fallback_browser(url: str, server_holder: dict) -> None:
 
 def main() -> None:
     _setup_safe_stdio()
+    _hide_windows_console_popups()
     # Ensure multiprocessing / PyInstaller behave cleanly on Windows
     if sys.platform == "win32":
         os.environ.setdefault("PYTHONUTF8", "1")
