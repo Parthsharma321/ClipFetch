@@ -1,0 +1,2647 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import zipfile
+from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Literal, Optional
+from urllib.parse import parse_qs, quote, urlparse
+
+import requests
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+TEMP_DIR = BASE_DIR / ".tmp"
+READY_DIR = TEMP_DIR / "ready"
+AUTH_DIR = BASE_DIR / ".auth"
+COOKIES_FILE = AUTH_DIR / "cookies.txt"
+SETTINGS_FILE = AUTH_DIR / "settings.json"
+
+TEMP_DIR.mkdir(parents=True, exist_ok=True)
+READY_DIR.mkdir(parents=True, exist_ok=True)
+AUTH_DIR.mkdir(parents=True, exist_ok=True)
+
+READY_FILE_TTL_SECONDS = 300  # auto-clean temp files after 5 minutes if never fetched
+
+PLATFORM_HOSTS: dict[str, set[str]] = {
+    "youtube": {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "www.youtube-nocookie.com",
+        "youtu.be",
+    },
+    "instagram": {
+        "instagram.com",
+        "www.instagram.com",
+        "m.instagram.com",
+    },
+    "facebook": {
+        "facebook.com",
+        "www.facebook.com",
+        "m.facebook.com",
+        "web.facebook.com",
+        "fb.watch",
+        "www.fb.watch",
+    },
+    "twitter": {
+        "twitter.com",
+        "www.twitter.com",
+        "mobile.twitter.com",
+        "x.com",
+        "www.x.com",
+        "mobile.x.com",
+        "fxtwitter.com",
+        "www.fxtwitter.com",
+        "vxtwitter.com",
+        "www.vxtwitter.com",
+    },
+    "spotify": {
+        "open.spotify.com",
+        "spotify.com",
+        "www.spotify.com",
+        "spotify.link",
+    },
+}
+
+ALL_ALLOWED_HOSTS: set[str] = set().union(*PLATFORM_HOSTS.values())
+
+MEDIA_CDN_SUFFIXES = (
+    "ytimg.com",
+    "ggpht.com",
+    "googleusercontent.com",
+    "cdninstagram.com",
+    "instagram.com",
+    "fbcdn.net",
+    "fbsbx.com",
+    "twimg.com",
+    "twitter.com",
+    "x.com",
+    "spotifycdn.com",
+    "scdn.co",
+)
+
+VIDEO_FORMATS = {"mp4", "mkv", "webm", "mov", "avi", "gif"}
+AUDIO_FORMATS = {"mp3", "m4a", "wav", "flac", "ogg", "opus", "aac"}
+IMAGE_FORMATS = {"original", "jpg", "png", "webp", "bmp", "tiff"}
+
+VALID_VIDEO_QUALITIES = {"best", "2160", "1440", "1080", "720", "480", "360", "240", "144"}
+VALID_AUDIO_BITRATES = {"source", "320", "256", "192", "128", "96", "48"}
+VALID_COOKIE_MODES = {"none", "file", "firefox", "chrome", "edge", "brave"}
+
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+MIME_TYPES = {
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+    ".gif": "image/gif",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
+    ".aac": "audio/aac",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tiff": "image/tiff",
+    ".tif": "image/tiff",
+    ".zip": "application/zip",
+}
+
+
+def _discover_extra_bin_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        winget_links = Path(local_app_data) / "Microsoft" / "WinGet" / "Links"
+        if winget_links.is_dir():
+            dirs.append(winget_links)
+        winget_pkgs = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+        if winget_pkgs.is_dir():
+            for exe_name in ("ffmpeg.exe", "ffprobe.exe", "deno.exe"):
+                for match in winget_pkgs.rglob(exe_name):
+                    if match.parent not in dirs:
+                        dirs.append(match.parent)
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        deno_bin = Path(user_profile) / ".deno" / "bin"
+        if deno_bin.is_dir() and deno_bin not in dirs:
+            dirs.append(deno_bin)
+    shutter_lib = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Shutter Encoder" / "app" / "Library"
+    if shutter_lib.is_dir() and shutter_lib not in dirs:
+        dirs.append(shutter_lib)
+    return dirs
+
+
+def _bootstrap_path() -> None:
+    extra_dirs = _discover_extra_bin_dirs()
+    current_path = os.environ.get("PATH", "")
+    parts = [p for p in current_path.split(os.pathsep) if p]
+    existing = {os.path.normcase(os.path.normpath(p)) for p in parts}
+    prepended: list[str] = []
+    for d in extra_dirs:
+        norm = os.path.normcase(os.path.normpath(str(d)))
+        if norm not in existing:
+            prepended.append(str(d))
+            existing.add(norm)
+    if prepended:
+        os.environ["PATH"] = os.pathsep.join(prepended + parts)
+
+
+_bootstrap_path()
+
+
+def _find_binary(name: str) -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in _discover_extra_bin_dirs():
+        candidate = d / (f"{name}.exe" if os.name == "nt" else name)
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _get_version(binary_path: Optional[str], args: list[str]) -> Optional[str]:
+    if not binary_path:
+        return None
+    try:
+        res = subprocess.run(
+            [binary_path, *args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        out = (res.stdout or res.stderr or "").strip()
+        return out.splitlines()[0][:120] if out else None
+    except Exception:
+        return None
+
+
+def _load_cookie_mode() -> str:
+    try:
+        if SETTINGS_FILE.is_file():
+            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            mode = str(data.get("cookie_mode", "none")).lower()
+            if mode in VALID_COOKIE_MODES:
+                return mode
+    except Exception:
+        pass
+    return "none"
+
+
+def _save_cookie_mode(mode: str) -> None:
+    SETTINGS_FILE.write_text(json.dumps({"cookie_mode": mode}), encoding="utf-8")
+
+
+def _detect_platform(url: str) -> Optional[str]:
+    host = (urlparse(url).hostname or "").lower()
+    for platform, hosts in PLATFORM_HOSTS.items():
+        if host in hosts:
+            return platform
+    return None
+
+
+def _validate_media_url(raw_url: str) -> tuple[str, str]:
+    url = raw_url.strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="Please enter a URL.")
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        url = "https://" + url
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        raise HTTPException(status_code=400, detail="Only http/https URLs are allowed.")
+    host = (parsed.hostname or "").lower()
+    if host not in ALL_ALLOWED_HOSTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Supported links: YouTube, Instagram, Facebook, X (Twitter), and Spotify.",
+        )
+    platform = _detect_platform(url) or "youtube"
+    # Normalize fxtwitter/vxtwitter to x.com for yt-dlp
+    if platform == "twitter" and host in {"fxtwitter.com", "www.fxtwitter.com", "vxtwitter.com", "www.vxtwitter.com"}:
+        url = url.replace(parsed.netloc, "x.com", 1)
+    return url, platform
+
+
+def _is_allowed_media_cdn(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"}:
+            return False
+        host = (parsed.hostname or "").lower()
+        return any(host == suffix or host.endswith("." + suffix) for suffix in MEDIA_CDN_SUFFIXES)
+    except Exception:
+        return False
+
+
+def _extract_video_id(url: str) -> Optional[str]:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "youtu.be":
+        vid = parsed.path.strip("/").split("/")[0]
+        return vid or None
+    if parsed.path.startswith("/shorts/") or parsed.path.startswith("/embed/") or parsed.path.startswith("/live/"):
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) >= 2:
+            return parts[1]
+    qs = parse_qs(parsed.query)
+    if "v" in qs and qs["v"]:
+        return qs["v"][0]
+    return None
+
+
+def _extract_tweet_id(url: str) -> Optional[str]:
+    m = re.search(r"/status(?:es)?/(\d+)", url)
+    return m.group(1) if m else None
+
+
+def _parse_timestamp(value: Optional[str | float | int]) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        if value < 0 or value != value:
+            raise HTTPException(status_code=400, detail="Timestamps must be non-negative numbers.")
+        return float(value)
+    text = value.strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"\d+(?::\d{1,2}){0,2}(?:\.\d{1,3})?", text):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid timestamp '{text}'. Use SS, MM:SS, or HH:MM:SS (optional .ms).",
+        )
+    parts = text.split(":")
+    try:
+        if len(parts) == 1:
+            return float(parts[0])
+        if len(parts) == 2:
+            mins = int(parts[0])
+            secs = float(parts[1])
+            if secs >= 60:
+                raise HTTPException(status_code=400, detail=f"Seconds must be < 60 in '{text}'.")
+            return mins * 60 + secs
+        if len(parts) == 3:
+            hours = int(parts[0])
+            mins = int(parts[1])
+            secs = float(parts[2])
+            if mins >= 60 or secs >= 60:
+                raise HTTPException(status_code=400, detail=f"Minutes and seconds must be < 60 in '{text}'.")
+            return hours * 3600 + mins * 60 + secs
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid timestamp '{text}'.") from exc
+    return None
+
+
+def _format_ts_file(seconds: float) -> str:
+    total = int(round(seconds))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h > 0:
+        return f"{h:02d}-{m:02d}-{s:02d}"
+    return f"{m:02d}-{s:02d}"
+
+
+def _format_ts_human(seconds: float) -> str:
+    total = int(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h > 0:
+        return f"{h:d}:{m:02d}:{s:02d}"
+    return f"{m:d}:{s:02d}"
+
+
+def _sanitize_filename(name: str, max_len: int = 110) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        cleaned = "media_download"
+    return cleaned[:max_len].rstrip(" .")
+
+
+def _unique_path(directory: Path, stem: str, ext: str) -> Path:
+    ext = ext if ext.startswith(".") else f".{ext}"
+    candidate = directory / f"{stem}{ext}"
+    counter = 2
+    while candidate.exists():
+        candidate = directory / f"{stem} ({counter}){ext}"
+        counter += 1
+    return candidate
+
+
+def _clean_media_title(raw_title: Optional[str], platform: str = "", channel: str = "") -> str:
+    title = (raw_title or "").strip()
+    # Remove Instagram/Facebook/X prefixes like "Video by username - ", "Video by username: ", "Video by username"
+    cleaned = re.sub(
+        r"^(?:video|reel|photo|post|clip)\s+by\s+[^:\-|\n]{1,60}(?:\s*[:\-|]\s*|\s*$)",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    ).strip()
+    # If removing prefix leaves nothing, use title without just "Video by ", else fallback
+    if not cleaned:
+        cleaned = re.sub(r"^(?:video|reel|photo|post|clip)\s+by\s+", "", title, flags=re.IGNORECASE).strip()
+    if not cleaned:
+        cleaned = (channel or f"{platform or 'media'}_download").strip()
+    return _sanitize_filename(cleaned, max_len=95)
+
+
+def _with_brand_suffix(stem: str) -> str:
+    suffix = " By ClipFetch"
+    cleaned = stem.strip(" .")
+    if cleaned.lower().endswith(suffix.lower()):
+        return cleaned
+    return f"{cleaned}{suffix}"
+
+
+def _cleanup_old_ready_files() -> None:
+    now = time.time()
+    try:
+        for p in READY_DIR.iterdir():
+            if p.is_file() and (now - p.stat().st_mtime) > READY_FILE_TTL_SECONDS:
+                p.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _pick_preview_video_url(formats_raw: list[dict[str, Any]], info: dict[str, Any]) -> Optional[str]:
+    """Pick the best preview URL that contains BOTH video AND audio."""
+    def _is_dash_video_only(f: dict[str, Any]) -> bool:
+        fid = str(f.get("format_id") or "").lower()
+        note = str(f.get("format_note") or "").lower()
+        return ("dash" in fid and "v" in fid) or "video only" in note
+
+    # 1. Best muxed MP4 with explicit video + audio codecs (prefer <=1080p for fast smooth preview)
+    muxed_mp4 = [
+        f for f in formats_raw
+        if f.get("url")
+        and (f.get("ext") or "").lower() == "mp4"
+        and f.get("vcodec") not in (None, "none")
+        and f.get("acodec") not in (None, "none")
+    ]
+    if muxed_mp4:
+        capped = [f for f in muxed_mp4 if (f.get("height") or 0) <= 1080]
+        pool = capped or muxed_mp4
+        best = max(pool, key=lambda x: (x.get("height") or 0, x.get("tbr") or 0))
+        return _proxy_media(best["url"])
+
+    # 2. Any other container with explicit video + audio codecs (webm/mov)
+    muxed_any = [
+        f for f in formats_raw
+        if f.get("url")
+        and (f.get("ext") or "").lower() in {"mp4", "webm", "mov", "m4v"}
+        and f.get("vcodec") not in (None, "none")
+        and f.get("acodec") not in (None, "none")
+    ]
+    if muxed_any:
+        best = max(muxed_any, key=lambda x: (x.get("height") or 0, x.get("tbr") or 0))
+        return _proxy_media(best["url"])
+
+    # 3. Progressive MP4 (skip DASH video-only streams where acodec might be omitted)
+    progressive = [
+        f for f in formats_raw
+        if f.get("url")
+        and (f.get("ext") or "").lower() == "mp4"
+        and f.get("acodec") != "none"
+        and not _is_dash_video_only(f)
+    ]
+    if progressive:
+        best = max(progressive, key=lambda x: (x.get("height") or 0, x.get("tbr") or 0))
+        return _proxy_media(best["url"])
+
+    # 4. Top-level direct URL if safe CDN
+    top_url = info.get("url")
+    if top_url and _is_allowed_media_cdn(top_url):
+        return _proxy_media(top_url)
+
+    return None
+
+
+def _resolve_safe_ready_file(filepath: Path) -> Path:
+    target = filepath.resolve()
+    if target.parent != READY_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Invalid file path.")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="File has already been downloaded or expired.")
+    return target
+
+
+def _apply_cookies_ydl(opts: dict[str, Any], platform: str = "youtube") -> None:
+    mode = _load_cookie_mode()
+    if mode == "file" and COOKIES_FILE.is_file():
+        opts["cookiefile"] = str(COOKIES_FILE)
+    elif mode in {"firefox", "chrome", "edge", "brave"}:
+        # On Windows, Chrome/Edge/Brave lock their cookie DB while running, which breaks public YouTube/Spotify downloads.
+        # Only attach browser DB cookies for Instagram/Facebook/X (where login is actually needed).
+        if platform in {"instagram", "facebook", "twitter"}:
+            opts["cookiesfrombrowser"] = (mode,)
+
+
+def _base_ydl_opts(platform: str = "youtube") -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True if platform == "youtube" else False,
+        "nocheckcertificate": False,
+        "socket_timeout": 20,
+        "retries": 10,
+        "fragment_retries": 10,
+        "file_access_retries": 5,
+        # Speed optimizations: parallel HLS/DASH fragments + 10MB HTTP chunks (reduces YouTube throttling)
+        "concurrent_fragment_downloads": 12,
+        "http_chunk_size": 10 * 1024 * 1024,
+        "buffersize": 1024 * 1024,
+        "http_headers": {"User-Agent": BROWSER_UA},
+    }
+    ffmpeg_path = _find_binary("ffmpeg")
+    if ffmpeg_path:
+        opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
+    deno_path = _find_binary("deno")
+    if deno_path:
+        opts["js_runtimes"] = {"deno": {"path": deno_path}}
+    else:
+        node_path = _find_binary("node")
+        if node_path:
+            opts["js_runtimes"] = {"node": {"path": node_path}}
+    _apply_cookies_ydl(opts, platform)
+    return opts
+
+
+def _looks_like_auth_error(msg: str) -> bool:
+    low = msg.lower()
+    return any(
+        k in low
+        for k in (
+            "login required",
+            "sign in",
+            "cookies",
+            "rate-limit",
+            "empty media response",
+            "not available",
+            "private",
+            "confirm your age",
+            "consent",
+        )
+    )
+
+
+def _proxy_media(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    if _is_allowed_media_cdn(url):
+        return f"/api/media-proxy?url={quote(url, safe='')}"
+    return url
+
+
+def _head_content_length(url: str, referer: str = "") -> Optional[int]:
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    headers = {"User-Agent": BROWSER_UA}
+    if referer:
+        headers["Referer"] = referer
+    try:
+        r = requests.head(url, headers=headers, timeout=3, allow_redirects=True)
+        cl = r.headers.get("Content-Length")
+        if cl and cl.isdigit():
+            val = int(cl)
+            return val if val > 0 else None
+    except Exception:
+        pass
+    return None
+
+
+def _probe_remote_duration(url: str, referer: str = "") -> Optional[float]:
+    ffprobe_path = _find_binary("ffprobe")
+    if not ffprobe_path or not url:
+        return None
+    cmd = [
+        ffprobe_path,
+        "-v",
+        "error",
+        "-user_agent",
+        BROWSER_UA,
+    ]
+    if referer:
+        cmd += ["-headers", f"Referer: {referer}\r\n"]
+    cmd += [
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        url,
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+        out = (res.stdout or "").strip()
+        if out and out != "N/A":
+            val = float(out)
+            return val if val > 0 else None
+    except Exception:
+        pass
+    return None
+
+
+def _enrich_sizes_and_duration(
+    formats_raw: list[dict[str, Any]],
+    raw_formats: list[dict[str, Any]],
+    duration: Optional[float],
+    platform: str,
+) -> tuple[Optional[float], list[dict[str, Any]]]:
+    referer = {
+        "instagram": "https://www.instagram.com/",
+        "facebook": "https://www.facebook.com/",
+        "twitter": "https://x.com/",
+    }.get(platform, "")
+
+    # Map format_id -> direct URL
+    url_map = {str(f.get("format_id")): f.get("url") for f in formats_raw if f.get("format_id") and f.get("url")}
+
+    # Fill missing filesizes via quick parallel HEAD requests ONLY for non-YouTube platforms
+    # (YouTube already includes filesize or tbr+duration, and HEAD on googlevideo URLs can stall.)
+    if platform != "youtube":
+        from concurrent.futures import ThreadPoolExecutor
+
+        missing = [rf for rf in raw_formats if not rf.get("filesize") and not rf.get("tbr") and rf.get("format_id") in url_map][:4]
+        if missing:
+            def _fetch_one(rf: dict[str, Any]) -> tuple[str, Optional[int]]:
+                return rf["format_id"], _head_content_length(url_map[rf["format_id"]], referer)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for fid, size in pool.map(_fetch_one, missing):
+                    if size:
+                        for rf in raw_formats:
+                            if rf["format_id"] == fid:
+                                rf["filesize"] = size
+                                rf["exact_size"] = True
+                                break
+
+    # If duration missing on non-YouTube video, probe first direct mp4/video URL via ffprobe
+    if (not duration or duration <= 0) and platform != "youtube":
+        probe_url = None
+        for f in reversed(formats_raw):
+            if f.get("url") and (f.get("ext") in {"mp4", "webm", "mov"} or f.get("vcodec") not in (None, "none")):
+                probe_url = f["url"]
+                break
+        if probe_url:
+            probed = _probe_remote_duration(probe_url, referer)
+            if probed:
+                duration = probed
+
+    # If filesize still missing but tbr and duration exist, compute approximate filesize
+    if duration and duration > 0:
+        for rf in raw_formats:
+            if not rf.get("filesize") and rf.get("tbr"):
+                rf["filesize"] = int((rf["tbr"] * 1000 * duration) / 8)
+                rf["exact_size"] = False
+
+    return duration, raw_formats
+
+
+def _enrich_photo_sizes(items: list[dict[str, Any]], platform: str) -> list[dict[str, Any]]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    referer = {
+        "instagram": "https://www.instagram.com/",
+        "facebook": "https://www.facebook.com/",
+        "twitter": "https://x.com/",
+    }.get(platform, "")
+    missing = [it for it in items if it.get("type") == "photo" and it.get("url") and not it.get("filesize")]
+    if not missing:
+        return items
+
+    def _fetch(it: dict[str, Any]) -> Optional[int]:
+        return _head_content_length(it["url"], referer)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for it, size in zip(missing, pool.map(_fetch, missing)):
+            if size:
+                it["filesize"] = size
+                it["exact_size"] = True
+    return items
+
+
+def _proxy_thumb(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    if _is_allowed_media_cdn(url) and not any(h in url.lower() for h in ("ytimg.com", "ggpht.com")):
+        return f"/api/thumb?url={quote(url, safe='')}"
+    return url
+
+
+def _file_info(path: Path) -> dict[str, Any]:
+    stat = path.stat()
+    ext = path.suffix.lower().lstrip(".")
+    return {
+        "filename": path.name,
+        "ext": ext,
+        "size_bytes": stat.st_size,
+        "created_at": stat.st_mtime,
+        "download_url": f"/api/history/{quote(path.name)}",
+    }
+
+
+def _build_formats_list(formats_raw: list[dict[str, Any]]) -> tuple[list[int], list[dict[str, Any]]]:
+    heights: set[int] = set()
+    raw_formats: list[dict[str, Any]] = []
+
+    for f in formats_raw:
+        fid = f.get("format_id")
+        if not fid:
+            continue
+        vcodec = f.get("vcodec") or "none"
+        acodec = f.get("acodec") or "none"
+        height = f.get("height")
+        width = f.get("width")
+        ext = (f.get("ext") or "").lower()
+        tbr = f.get("tbr")
+        fps = f.get("fps")
+        filesize = f.get("filesize") or f.get("filesize_approx")
+        note = f.get("format_note") or ""
+
+        if ext in {"mhtml", "jpg", "jpeg", "png", "webp"}:
+            continue
+        if vcodec == "none" and acodec == "none":
+            # Some direct MP4 links from IG/FB/X omit codec fields
+            if ext not in {"mp4", "webm", "mov", "m4a", "mp3", "aac", "opus"}:
+                continue
+            vcodec = "unknown" if ext in {"mp4", "webm", "mov"} else "none"
+            acodec = "unknown"
+
+        if vcodec != "none" and isinstance(height, int) and height >= 144:
+            heights.add(height)
+
+        kind = "video+audio" if (vcodec != "none" and acodec != "none") else ("video" if vcodec != "none" else "audio")
+        raw_formats.append(
+            {
+                "format_id": str(fid),
+                "ext": ext,
+                "kind": kind,
+                "resolution": f"{width}x{height}" if width and height else (f"{height}p" if height else ("audio" if kind == "audio" else "video")),
+                "height": height or 0,
+                "fps": round(fps, 1) if isinstance(fps, (int, float)) else None,
+                "vcodec": vcodec if vcodec not in {"none", "unknown"} else None,
+                "acodec": acodec if acodec not in {"none", "unknown"} else None,
+                "tbr": round(tbr, 1) if isinstance(tbr, (int, float)) else None,
+                "filesize": filesize,
+                "exact_size": bool(f.get("filesize")),
+                "note": note,
+            }
+        )
+
+    raw_formats.sort(
+        key=lambda x: (
+            0 if x["kind"] == "video+audio" else (1 if x["kind"] == "video" else 2),
+            -(x["height"] or 0),
+            -(x["tbr"] or 0),
+        )
+    )
+
+    standard_heights = [2160, 1440, 1080, 720, 480, 360, 240, 144]
+    available_qualities = [h for h in standard_heights if any(ah >= h - 40 for ah in heights)]
+    if not available_qualities and heights:
+        available_qualities = sorted(heights, reverse=True)
+    return available_qualities, raw_formats
+
+
+def _fetch_fxtwitter(url: str) -> Optional[dict[str, Any]]:
+    tid = _extract_tweet_id(url)
+    if not tid:
+        return None
+    try:
+        resp = requests.get(
+            f"https://api.fxtwitter.com/status/{tid}",
+            headers={"User-Agent": "ClipFetch/1.0"},
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        tweet = data.get("tweet")
+        if not tweet:
+            return None
+    except Exception:
+        return None
+
+    media = tweet.get("media") or {}
+    all_media = media.get("all") or []
+    photos = media.get("photos") or []
+    videos = media.get("videos") or []
+
+    items: list[dict[str, Any]] = []
+    if all_media:
+        for i, m in enumerate(all_media, start=1):
+            mtype = m.get("type")
+            if mtype == "photo":
+                orig_url = m.get("url") or ""
+                if orig_url and "pbs.twimg.com" in orig_url and "name=" not in orig_url:
+                    sep = "&" if "?" in orig_url else "?"
+                    orig_url = f"{orig_url}{sep}name=orig"
+                items.append(
+                    {
+                        "index": i,
+                        "type": "photo",
+                        "url": orig_url,
+                        "thumbnail": _proxy_thumb(m.get("url") or orig_url),
+                        "width": m.get("width"),
+                        "height": m.get("height"),
+                        "ext": "jpg",
+                        "duration": None,
+                        "filesize": None,
+                    }
+                )
+            elif mtype in {"video", "gif"}:
+                items.append(
+                    {
+                        "index": i,
+                        "type": "video",
+                        "url": m.get("url") or "",
+                        "thumbnail": _proxy_thumb(m.get("thumbnail_url")),
+                        "width": m.get("width"),
+                        "height": m.get("height"),
+                        "ext": "mp4",
+                        "duration": m.get("duration"),
+                        "filesize": None,
+                    }
+                )
+    else:
+        idx = 1
+        for p in photos:
+            orig_url = p.get("url") or ""
+            if orig_url and "pbs.twimg.com" in orig_url and "name=" not in orig_url:
+                sep = "&" if "?" in orig_url else "?"
+                orig_url = f"{orig_url}{sep}name=orig"
+            items.append(
+                {
+                    "index": idx,
+                    "type": "photo",
+                    "url": orig_url,
+                    "thumbnail": _proxy_thumb(p.get("url") or orig_url),
+                    "width": p.get("width"),
+                    "height": p.get("height"),
+                    "ext": "jpg",
+                    "duration": None,
+                    "filesize": None,
+                }
+            )
+            idx += 1
+        for v in videos:
+            items.append(
+                {
+                    "index": idx,
+                    "type": "video",
+                    "url": v.get("url") or "",
+                    "thumbnail": _proxy_thumb(v.get("thumbnail_url")),
+                    "width": v.get("width"),
+                    "height": v.get("height"),
+                    "ext": "mp4",
+                    "duration": v.get("duration"),
+                    "filesize": None,
+                }
+            )
+            idx += 1
+
+    if not items:
+        return None
+
+    author = tweet.get("author") or {}
+    text = (tweet.get("text") or "").strip()
+    clean_title = re.sub(r"\s+", " ", text)[:90] or f"Post by @{author.get('screen_name', 'user')}"
+    has_photos = any(it["type"] == "photo" for it in items)
+    has_videos = any(it["type"] == "video" for it in items)
+    if len(items) > 1:
+        media_type = "carousel"
+    elif has_photos:
+        media_type = "photo"
+    else:
+        media_type = "video"
+
+    first_vid = next((it for it in items if it["type"] == "video"), None)
+    thumb = items[0]["thumbnail"] if items else None
+
+    return {
+        "id": tid,
+        "platform": "twitter",
+        "media_type": media_type,
+        "url": url,
+        "title": clean_title,
+        "channel": f"{author.get('name', '')} (@{author.get('screen_name', 'user')})".strip(),
+        "duration": float(first_vid["duration"]) if (first_vid and first_vid.get("duration")) else None,
+        "is_live": False,
+        "thumbnail": thumb,
+        "view_count": tweet.get("views"),
+        "upload_date": None,
+        "available_qualities": [],
+        "chapters": [],
+        "formats": [],
+        "items": items,
+        "has_photos": has_photos,
+        "has_videos": has_videos,
+        "preview_video_url": first_vid["url"] if first_vid else None,
+    }
+
+
+def _fetch_gallery_dl(url: str, platform: str) -> Optional[dict[str, Any]]:
+    args = [sys.executable, "-m", "gallery_dl", "--dump-json"]
+    mode = _load_cookie_mode()
+    if mode == "file" and COOKIES_FILE.is_file():
+        args += ["--cookies", str(COOKIES_FILE)]
+    elif mode == "firefox":
+        args += ["--cookies-from-browser", mode]
+    # Note: skip chrome/edge/brave DB for gallery-dl on Windows when locked (they fail while open)
+    args.append(url)
+
+    try:
+        res = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=25,
+            check=False,
+        )
+    except Exception:
+        return None
+
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+
+    try:
+        payload = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+
+    if not isinstance(payload, list):
+        return None
+
+    items: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {}
+    for entry in payload:
+        if not isinstance(entry, list) or len(entry) < 2:
+            continue
+        code = entry[0]
+        if code == 2 and isinstance(entry[1], dict):
+            meta = entry[1]
+        elif code == 3 and isinstance(entry[1], str):
+            media_url = entry[1]
+            info = entry[2] if len(entry) >= 3 and isinstance(entry[2], dict) else {}
+            if not meta and info:
+                meta = info
+            ext = (info.get("extension") or Path(urlparse(media_url).path).suffix.lstrip(".") or "jpg").lower()
+            is_video = ext in {"mp4", "webm", "mov", "m4v"}
+            items.append(
+                {
+                    "index": len(items) + 1,
+                    "type": "video" if is_video else "photo",
+                    "url": media_url,
+                    "thumbnail": _proxy_thumb(info.get("display_url") or (media_url if not is_video else None)),
+                    "width": info.get("width"),
+                    "height": info.get("height"),
+                    "ext": ext,
+                    "duration": info.get("video_duration") or info.get("duration"),
+                    "filesize": None,
+                }
+            )
+
+    if not items:
+        return None
+
+    desc = (meta.get("description") or meta.get("content") or meta.get("caption") or "").strip()
+    author = meta.get("username") or meta.get("fullname") or meta.get("author") or platform.capitalize()
+    if isinstance(author, dict):
+        author = author.get("name") or author.get("nick") or platform.capitalize()
+    title = re.sub(r"\s+", " ", desc)[:90] or f"{platform.capitalize()} post by {author}"
+
+    has_photos = any(it["type"] == "photo" for it in items)
+    has_videos = any(it["type"] == "video" for it in items)
+    media_type = "carousel" if len(items) > 1 else ("photo" if has_photos else "video")
+    first_vid = next((it for it in items if it["type"] == "video"), None)
+
+    return {
+        "id": str(meta.get("post_id") or meta.get("tweet_id") or meta.get("id") or ""),
+        "platform": platform,
+        "media_type": media_type,
+        "url": url,
+        "title": title,
+        "channel": str(author),
+        "duration": float(first_vid["duration"]) if (first_vid and first_vid.get("duration")) else None,
+        "is_live": False,
+        "thumbnail": items[0]["thumbnail"] if items else None,
+        "view_count": meta.get("view_count") or meta.get("like_count"),
+        "upload_date": None,
+        "available_qualities": [],
+        "chapters": [],
+        "formats": [],
+        "items": items,
+        "has_photos": has_photos,
+        "has_videos": has_videos,
+        "preview_video_url": first_vid["url"] if first_vid else None,
+    }
+
+
+def _resolve_spotify_track_id(url: str) -> str:
+    target = url
+    host = (urlparse(url).hostname or "").lower()
+    if host == "spotify.link":
+        try:
+            r = requests.head(url, allow_redirects=True, headers={"User-Agent": BROWSER_UA}, timeout=10)
+            target = r.url
+        except Exception:
+            pass
+    m = re.search(r"open\.spotify\.com/(?:intl-[a-z]{2}/)?track/([A-Za-z0-9]+)", target)
+    if m:
+        return m.group(1)
+    if re.search(r"open\.spotify\.com/(?:intl-[a-z]{2}/)?(?:album|playlist|episode|show)/", target):
+        raise HTTPException(
+            status_code=422,
+            detail="Single Spotify track links are supported right now — please paste a /track/ link.",
+        )
+    raise HTTPException(status_code=400, detail="Could not find a Spotify track ID in that link.")
+
+
+_SPOTIFY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_SPOTIFY_CACHE_TTL = 1800.0  # 30 minutes
+
+
+def _fetch_spotify_track(url: str) -> dict[str, Any]:
+    import yt_dlp
+
+    track_id = _resolve_spotify_track_id(url)
+    cached = _SPOTIFY_CACHE.get(track_id)
+    if cached and (time.time() - cached[0]) < _SPOTIFY_CACHE_TTL:
+        return cached[1]
+
+    canonical_url = f"https://open.spotify.com/track/{track_id}"
+    title = ""
+    artist = ""
+    duration: Optional[float] = None
+    upload_date: Optional[str] = None
+    cover_url: Optional[str] = None
+    audio_preview_url: Optional[str] = None
+
+    # 1. Fetch public embed page JSON (gives title, artist, exact duration, release date, HD cover, 30s audio preview)
+    try:
+        emb = requests.get(
+            f"https://open.spotify.com/embed/track/{track_id}",
+            headers={"User-Agent": BROWSER_UA},
+            timeout=10,
+        )
+        if emb.status_code == 200:
+            m = re.search(r'__NEXT_DATA__[^>]*>(.*?)</script>', emb.text, re.S)
+            if m:
+                data = json.loads(m.group(1))
+                entity = (
+                    data.get("props", {})
+                    .get("pageProps", {})
+                    .get("state", {})
+                    .get("data", {})
+                    .get("entity", {})
+                )
+                title = (entity.get("name") or entity.get("title") or "").strip()
+                artists_raw = entity.get("artists") or []
+                if isinstance(artists_raw, list) and artists_raw:
+                    artist = ", ".join(a.get("name", "") for a in artists_raw if a.get("name")).strip()
+                elif entity.get("subtitle"):
+                    artist = str(entity["subtitle"]).strip()
+                dur_ms = entity.get("duration")
+                if isinstance(dur_ms, (int, float)) and dur_ms > 0:
+                    duration = float(dur_ms) / 1000.0
+                iso = (entity.get("releaseDate") or {}).get("isoString") or ""
+                if len(iso) >= 10 and iso[:4].isdigit():
+                    upload_date = iso[:10].replace("-", "")
+                imgs = (entity.get("visualIdentity") or {}).get("image") or []
+                if imgs:
+                    best_img = max(imgs, key=lambda x: (x.get("maxWidth") or x.get("width") or 0))
+                    cover_url = best_img.get("url")
+                ap = entity.get("audioPreview") or {}
+                if isinstance(ap, dict) and ap.get("url"):
+                    audio_preview_url = ap["url"]
+    except Exception:
+        pass
+
+    # 2. Fallback to Spotify oEmbed if needed
+    if not title or not cover_url:
+        try:
+            oe = requests.get("https://open.spotify.com/oembed", params={"url": canonical_url}, timeout=8).json()
+            title = title or (oe.get("title") or "").strip()
+            cover_url = cover_url or oe.get("thumbnail_url")
+        except Exception:
+            pass
+
+    if not title:
+        raise HTTPException(status_code=422, detail="Could not load metadata for that Spotify track.")
+
+    query = f"{artist} - {title} audio" if artist else f"{title} audio"
+    matched_url: Optional[str] = None
+    matched_duration: Optional[float] = duration
+
+    # Ultra-fast flat YouTube search (no JS runtime boot needed for search!)
+    search_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "noplaylist": True,
+        "socket_timeout": 8,
+        "http_headers": {"User-Agent": BROWSER_UA},
+    }
+    try:
+        with yt_dlp.YoutubeDL(search_opts) as ydl:
+            res = ydl.extract_info(f"ytsearch3:{query}", download=False)
+        entries = [e for e in (res.get("entries") or []) if e and e.get("id")]
+        if entries:
+            def _score(e: dict[str, Any]) -> tuple[int, float]:
+                t_low = (e.get("title") or "").lower()
+                ch_low = (e.get("uploader") or e.get("channel") or "").lower()
+                e_dur = float(e["duration"]) if e.get("duration") else None
+                bonus = 0
+                if "topic" in ch_low:
+                    bonus += 3
+                if "official audio" in t_low:
+                    bonus += 2
+                if "lyrics" in t_low:
+                    bonus += 1
+                if any(bad in t_low for bad in ("live", "concert", "remix", "cover", "sped up", "slowed", "karaoke", "reaction")):
+                    if not any(ok in title.lower() for ok in ("live", "remix", "acoustic", "cover")):
+                        bonus -= 4
+                dur_diff = abs(e_dur - duration) if (e_dur and duration) else 15.0
+                if dur_diff <= 8:
+                    bonus += 3
+                elif dur_diff <= 20:
+                    bonus += 1
+                elif dur_diff > 60:
+                    bonus -= 3
+                return (bonus, -dur_diff)
+
+            best = max(entries, key=_score)
+            matched_url = f"https://www.youtube.com/watch?v={best['id']}"
+            if not matched_duration and best.get("duration"):
+                matched_duration = float(best["duration"])
+    except Exception:
+        pass
+
+    if not matched_url:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not find a matching audio stream for '{artist} - {title}'.",
+        )
+
+    display_title = f"{artist} - {title}" if artist else title
+    result = {
+        "id": track_id,
+        "platform": "spotify",
+        "media_type": "audio",
+        "url": canonical_url,
+        "matched_url": matched_url,
+        "title": display_title,
+        "channel": artist or "Spotify",
+        "duration": matched_duration,
+        "is_live": False,
+        "thumbnail": cover_url,
+        "view_count": None,
+        "upload_date": upload_date,
+        "available_qualities": [],
+        "chapters": [],
+        "formats": [],
+        "items": [],
+        "has_photos": False,
+        "has_videos": False,
+        "is_audio_only": True,
+        "preview_video_url": None,
+        "spotify_meta": {
+            "track_id": track_id,
+            "title": title,
+            "artist": artist,
+            "cover_url": cover_url,
+            "audio_preview_url": audio_preview_url,
+            "embed_url": f"https://open.spotify.com/embed/track/{track_id}?utm_source=generator",
+            "date": upload_date,
+        },
+    }
+    _SPOTIFY_CACHE[track_id] = (time.time(), result)
+    return result
+
+
+def _embed_audio_tags(file_path: Path, meta: dict[str, Any], prefetched_cover: Optional[tuple[bytes, str]] = None) -> None:
+    """Best-effort ID3/MP4/Vorbis/Opus metadata + album cover embedding via mutagen."""
+    title = (meta.get("title") or "").strip()
+    artist = (meta.get("artist") or "").strip()
+    date_str = (meta.get("date") or "").strip()
+    year = date_str[:4] if len(date_str) >= 4 and date_str[:4].isdigit() else ""
+    cover_bytes: Optional[bytes] = None
+    cover_mime = "image/jpeg"
+
+    if prefetched_cover:
+        cover_bytes, cover_mime = prefetched_cover
+    else:
+        cover_url = meta.get("cover_url")
+        if cover_url and _is_allowed_media_cdn(cover_url):
+            try:
+                r = requests.get(cover_url, headers={"User-Agent": BROWSER_UA}, timeout=8)
+                if r.status_code == 200 and r.content:
+                    cover_bytes = r.content
+                    cover_mime = (r.headers.get("Content-Type") or "image/jpeg").split(";")[0]
+            except Exception:
+                pass
+
+    ext = file_path.suffix.lower()
+    try:
+        if ext == ".mp3":
+            from mutagen.id3 import APIC, ID3, TALB, TDRC, TIT2, TPE1, ID3NoHeaderError
+            try:
+                tags = ID3(str(file_path))
+            except ID3NoHeaderError:
+                tags = ID3()
+            if title:
+                tags["TIT2"] = TIT2(encoding=3, text=title)
+            if artist:
+                tags["TPE1"] = TPE1(encoding=3, text=artist)
+            if year:
+                tags["TDRC"] = TDRC(encoding=3, text=year)
+            if cover_bytes:
+                tags["APIC"] = APIC(encoding=3, mime=cover_mime, type=3, desc="Cover", data=cover_bytes)
+            tags.save(str(file_path))
+        elif ext == ".m4a":
+            from mutagen.mp4 import MP4, MP4Cover
+            audio = MP4(str(file_path))
+            if title:
+                audio["\xa9nam"] = [title]
+            if artist:
+                audio["\xa9ART"] = [artist]
+            if year:
+                audio["\xa9day"] = [year]
+            if cover_bytes:
+                img_fmt = MP4Cover.FORMAT_PNG if "png" in cover_mime else MP4Cover.FORMAT_JPEG
+                audio["covr"] = [MP4Cover(cover_bytes, imageformat=img_fmt)]
+            audio.save()
+        elif ext == ".flac":
+            import base64
+            from mutagen.flac import FLAC, Picture
+            audio = FLAC(str(file_path))
+            if title:
+                audio["title"] = title
+            if artist:
+                audio["artist"] = artist
+            if year:
+                audio["date"] = year
+            if cover_bytes:
+                pic = Picture()
+                pic.type = 3
+                pic.mime = cover_mime
+                pic.data = cover_bytes
+                audio.clear_pictures()
+                audio.add_picture(pic)
+            audio.save()
+        elif ext in {".ogg", ".opus"}:
+            import base64
+            from mutagen.flac import Picture
+            from mutagen.oggopus import OggOpus
+            from mutagen.oggvorbis import OggVorbis
+            audio = OggOpus(str(file_path)) if ext == ".opus" else OggVorbis(str(file_path))
+            if title:
+                audio["title"] = [title]
+            if artist:
+                audio["artist"] = [artist]
+            if year:
+                audio["date"] = [year]
+            if cover_bytes:
+                pic = Picture()
+                pic.type = 3
+                pic.mime = cover_mime
+                pic.data = cover_bytes
+                audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+            audio.save()
+    except Exception:
+        pass
+
+
+def _is_cookie_lock_error(msg: str) -> bool:
+    low = msg.lower()
+    return "could not copy" in low and "cookie" in low
+
+
+def _resolve_instagram_share(url: str) -> str:
+    """Resolve instagram.com/share/<id> links to their canonical /reel/ or /p/ URL."""
+    if "/share/" not in url.lower():
+        return url
+    try:
+        r = requests.get(url, headers={"User-Agent": BROWSER_UA}, allow_redirects=True, timeout=10, stream=True)
+        final = r.url
+        r.close()
+        if final and "instagram.com" in final.lower() and "/share/" not in final.lower():
+            return final
+    except Exception:
+        pass
+    return url
+
+
+def _best_photo_url_from_entry(entry: dict[str, Any]) -> Optional[str]:
+    """Extract the highest-resolution photo URL from a yt-dlp entry (handles Instagram/FB photo & carousel posts)."""
+    thumbs = entry.get("thumbnails") or []
+    best_url: Optional[str] = None
+    best_score = -1
+    for t in thumbs:
+        u = t.get("url")
+        if not u:
+            continue
+        w = t.get("width") or 0
+        h = t.get("height") or 0
+        score = (w * h) if (w and h) else 0
+        # Prefer larger dimensions or later entries when dimensions are unknown
+        if score > best_score or (score == 0 and best_score <= 0):
+            best_score = max(best_score, score)
+            best_url = u
+    return best_url or entry.get("thumbnail") or entry.get("url")
+
+
+def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
+    import yt_dlp
+
+    if platform == "spotify":
+        return _fetch_spotify_track(url)
+
+    if platform == "instagram":
+        url = _resolve_instagram_share(url)
+
+    ydl_error: Optional[str] = None
+    cookie_db_locked = False
+    info: Optional[dict[str, Any]] = None
+
+    opts = _base_ydl_opts(platform)
+    opts["skip_download"] = True
+    # Essential for Instagram/Facebook photo-only posts & carousels (yt-dlp returns all photo URLs in thumbnails!)
+    if platform in {"instagram", "facebook", "twitter"}:
+        opts["ignore_no_formats_error"] = True
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        ydl_error = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
+        # Auto-retry WITHOUT browser DB cookies if Chrome/Edge/Brave locked its cookie DB on Windows!
+        if "cookiesfrombrowser" in opts and _is_cookie_lock_error(ydl_error):
+            cookie_db_locked = True
+            retry_opts = dict(opts)
+            retry_opts.pop("cookiesfrombrowser", None)
+            try:
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                ydl_error = None
+            except Exception as retry_exc:
+                ydl_error = re.sub(r"\x1b\[[0-9;]*m", "", str(retry_exc))
+
+    # For Twitter/X, augment or fall back to FxTwitter (handles 1–4 photos & mixed carousels without login!)
+    fx_info = _fetch_fxtwitter(url) if platform == "twitter" else None
+    if fx_info and (not info or fx_info.get("has_photos")):
+        # If yt-dlp also succeeded with video formats, keep its video formats attached
+        if info and info.get("formats"):
+            aq, rf = _build_formats_list(info["formats"])
+            dur, rf = _enrich_sizes_and_duration(info["formats"], rf, fx_info.get("duration"), platform)
+            fx_info["duration"] = dur
+            fx_info["available_qualities"] = aq
+            fx_info["formats"] = rf
+            fx_info["has_videos"] = True
+        if fx_info.get("items"):
+            fx_info["items"] = _enrich_photo_sizes(fx_info["items"], platform)
+        if fx_info.get("preview_video_url"):
+            fx_info["preview_video_url"] = _proxy_media(fx_info["preview_video_url"])
+        return fx_info
+
+    # For non-YouTube URLs, clean "Video by ..." prefix from title
+    clean_raw_title = (
+        re.sub(r"^(?:video|reel|photo|post|clip)\s+by\s+[^:\-|\n]{1,60}(?:\s*[:\-|]\s*|\s*$)", "", str(info.get("title") or ""), flags=re.IGNORECASE).strip()
+        if info else ""
+    )
+    if info:
+        entries = info.get("entries")
+        if entries:
+            valid_entries = [e for e in entries if e]
+            if not valid_entries:
+                info = None
+            elif len(valid_entries) > 1 and platform != "youtube":
+                # Carousel post (e.g., Instagram/Facebook multi-item)
+                items: list[dict[str, Any]] = []
+                first_video_entry = None
+                for i, e in enumerate(valid_entries, start=1):
+                    fmts = [f for f in (e.get("formats") or []) if f.get("url") or f.get("format_id")]
+                    is_vid = bool(fmts) or bool(e.get("duration")) or ((e.get("ext") or "").lower() in {"mp4", "webm", "mov"})
+                    if is_vid and not first_video_entry:
+                        first_video_entry = e
+                    if is_vid:
+                        direct_url = e.get("url") or (fmts[-1].get("url") if fmts else "") or ""
+                        thumb_url = _proxy_thumb(e.get("thumbnail") or _best_photo_url_from_entry(e))
+                    else:
+                        direct_url = _best_photo_url_from_entry(e) or ""
+                        thumb_url = _proxy_thumb(direct_url)
+                    if not direct_url:
+                        continue
+                    items.append(
+                        {
+                            "index": len(items) + 1,
+                            "type": "video" if is_vid else "photo",
+                            "url": direct_url,
+                            "thumbnail": thumb_url,
+                            "width": e.get("width"),
+                            "height": e.get("height"),
+                            "ext": (e.get("ext") or ("mp4" if is_vid else "jpg")).lower(),
+                            "duration": e.get("duration"),
+                            "filesize": e.get("filesize") or e.get("filesize_approx"),
+                        }
+                    )
+                aq, rf = _build_formats_list(first_video_entry.get("formats", [])) if first_video_entry else ([], [])
+                dur = float(first_video_entry["duration"]) if (first_video_entry and first_video_entry.get("duration")) else None
+                if first_video_entry:
+                    dur, rf = _enrich_sizes_and_duration(first_video_entry.get("formats", []), rf, dur, platform)
+                items = _enrich_photo_sizes(items, platform)
+                preview_video_url = _pick_preview_video_url(first_video_entry.get("formats", []), first_video_entry) if first_video_entry else None
+                thumb = _proxy_thumb(info.get("thumbnail") or (items[0]["thumbnail"] if items else None))
+                raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
+                clean_title = _clean_media_title(info.get("title"), platform, raw_ch)
+                return {
+                    "id": info.get("id") or _extract_video_id(url),
+                    "platform": platform,
+                    "media_type": "carousel",
+                    "url": info.get("webpage_url") or url,
+                    "title": clean_title,
+                    "channel": raw_ch,
+                    "duration": dur,
+                    "is_live": False,
+                    "thumbnail": thumb,
+                    "view_count": info.get("view_count"),
+                    "upload_date": info.get("upload_date"),
+                    "available_qualities": aq,
+                    "chapters": [],
+                    "formats": rf,
+                    "items": items,
+                    "has_photos": any(it["type"] == "photo" for it in items),
+                    "has_videos": any(it["type"] == "video" for it in items),
+                    "preview_video_url": preview_video_url,
+                }
+            else:
+                info = valid_entries[0]
+
+    if info:
+        formats_raw = info.get("formats") or []
+        available_qualities, raw_formats = _build_formats_list(formats_raw)
+
+        # Handle single photo-only posts (e.g., Instagram /p/... single image with zero video formats!)
+        if not raw_formats and platform in {"instagram", "facebook", "twitter"}:
+            single_photo_url = _best_photo_url_from_entry(info)
+            if single_photo_url and _is_allowed_media_cdn(single_photo_url):
+                raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
+                clean_title = _clean_media_title(info.get("title"), platform, raw_ch)
+                photo_items = _enrich_photo_sizes(
+                    [
+                        {
+                            "index": 1,
+                            "type": "photo",
+                            "url": single_photo_url,
+                            "thumbnail": _proxy_thumb(single_photo_url),
+                            "width": info.get("width"),
+                            "height": info.get("height"),
+                            "ext": "jpg",
+                            "duration": None,
+                            "filesize": None,
+                        }
+                    ],
+                    platform,
+                )
+                return {
+                    "id": info.get("id") or _extract_video_id(url),
+                    "platform": platform,
+                    "media_type": "photo",
+                    "url": info.get("webpage_url") or url,
+                    "title": clean_title,
+                    "channel": raw_ch,
+                    "duration": None,
+                    "is_live": False,
+                    "thumbnail": _proxy_thumb(single_photo_url),
+                    "view_count": info.get("view_count") or info.get("like_count"),
+                    "upload_date": info.get("upload_date"),
+                    "available_qualities": [],
+                    "chapters": [],
+                    "formats": [],
+                    "items": photo_items,
+                    "has_photos": True,
+                    "has_videos": False,
+                    "preview_video_url": None,
+                }
+
+        duration = float(info["duration"]) if info.get("duration") is not None else None
+        duration, raw_formats = _enrich_sizes_and_duration(formats_raw, raw_formats, duration, platform)
+
+        chapters = []
+        for ch in info.get("chapters") or []:
+            if ch.get("start_time") is not None and ch.get("end_time") is not None:
+                chapters.append(
+                    {
+                        "title": ch.get("title") or "Chapter",
+                        "start_time": float(ch["start_time"]),
+                        "end_time": float(ch["end_time"]),
+                    }
+                )
+
+        thumbnail = info.get("thumbnail")
+        if not thumbnail and info.get("thumbnails"):
+            thumbnail = info["thumbnails"][-1].get("url")
+
+        # For non-YouTube videos, pick best muxed video+audio URL and proxy via /api/media-proxy
+        preview_video_url = _pick_preview_video_url(formats_raw, info) if platform != "youtube" else None
+        raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
+        clean_title = _clean_media_title(info.get("title") or clean_raw_title, platform, raw_ch)
+
+        return {
+            "id": info.get("id") or _extract_video_id(url),
+            "platform": platform,
+            "media_type": "video",
+            "url": info.get("webpage_url") or url,
+            "title": clean_title,
+            "channel": raw_ch,
+            "duration": duration,
+            "is_live": bool(info.get("is_live")),
+            "thumbnail": _proxy_thumb(thumbnail),
+            "view_count": info.get("view_count"),
+            "upload_date": info.get("upload_date"),
+            "available_qualities": available_qualities,
+            "chapters": chapters,
+            "formats": raw_formats,
+            "items": [],
+            "has_photos": False,
+            "has_videos": True,
+            "preview_video_url": preview_video_url,
+        }
+
+    # Fall back to gallery-dl for Instagram/Facebook/Twitter photo & carousel posts
+    if platform in {"instagram", "facebook", "twitter"}:
+        gdl = _fetch_gallery_dl(url, platform)
+        if gdl:
+            if gdl.get("items"):
+                gdl["items"] = _enrich_photo_sizes(gdl["items"], platform)
+            if gdl.get("preview_video_url"):
+                gdl["preview_video_url"] = _proxy_media(gdl["preview_video_url"])
+            return gdl
+
+    detail = ydl_error or f"Could not retrieve media from {platform.capitalize()}."
+    if cookie_db_locked or _is_cookie_lock_error(detail):
+        detail = (
+            "Chrome/Edge locks its cookie database while open on Windows. "
+            "Click 'Cookies' in the top bar and switch to 'None' (for public posts), "
+            "'Firefox', or upload a 'cookies.txt' file."
+        )
+    elif platform in {"instagram", "facebook"} and _looks_like_auth_error(detail):
+        detail = (
+            f"{platform.capitalize()} requires login/cookies to access this post. "
+            "Click the 'Cookies' button in the top bar to load a cookies.txt file or Firefox session."
+        )
+    raise HTTPException(status_code=422, detail=detail)
+
+
+def _probe_codecs(ffmpeg_path: str, file_path: Path) -> tuple[Optional[str], Optional[str]]:
+    ffprobe_path = _find_binary("ffprobe")
+    if not ffprobe_path:
+        return None, None
+    try:
+        res = subprocess.run(
+            [
+                ffprobe_path,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name",
+                "-of",
+                "json",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        data = json.loads(res.stdout or "{}")
+        vcodec = None
+        acodec = None
+        for s in data.get("streams", []):
+            if s.get("codec_type") == "video" and not vcodec:
+                vcodec = s.get("codec_name")
+            elif s.get("codec_type") == "audio" and not acodec:
+                acodec = s.get("codec_name")
+        return vcodec, acodec
+    except Exception:
+        return None, None
+
+
+def _run_ffmpeg(cmd: list[str], cancel_event: threading.Event, progress_cb=None, duration: Optional[float] = None) -> None:
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    stderr_lines: list[str] = []
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_lines.append(line)
+            if len(stderr_lines) > 80:
+                stderr_lines.pop(0)
+            if progress_cb and duration and duration > 0:
+                m = re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
+                if m:
+                    secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+                    pct = min(99.0, max(0.0, (secs / duration) * 100.0))
+                    progress_cb(pct)
+
+    t = threading.Thread(target=_read_stderr, daemon=True)
+    t.start()
+
+    while proc.poll() is None:
+        if cancel_event.is_set():
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise RuntimeError("CANCELLED")
+        time.sleep(0.15)
+
+    t.join(timeout=2)
+    if proc.returncode != 0:
+        tail = "".join(stderr_lines[-12:]).strip()
+        raise RuntimeError(f"FFmpeg failed (code {proc.returncode}): {tail or 'Unknown error'}")
+
+
+@dataclass
+class DownloadJob:
+    id: str
+    url: str
+    status: str = "queued"
+    stage_label: str = "Queued"
+    percent: float = 0.0
+    speed: Optional[str] = None
+    eta: Optional[str] = None
+    downloaded_bytes: int = 0
+    total_bytes: Optional[int] = None
+    filename: Optional[str] = None
+    file_path: Optional[str] = None
+    file_size: Optional[int] = None
+    download_url: Optional[str] = None
+    error: Optional[str] = None
+    title: Optional[str] = None
+    media_mode: str = "video"
+    output_ext: str = ""
+    created_at: float = field(default_factory=time.time)
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    subscribers: list[asyncio.Queue[dict[str, Any]]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "status": self.status,
+            "stage_label": self.stage_label,
+            "percent": round(self.percent, 1),
+            "speed": self.speed,
+            "eta": self.eta,
+            "downloaded_bytes": self.downloaded_bytes,
+            "total_bytes": self.total_bytes,
+            "filename": self.filename,
+            "file_size": self.file_size,
+            "download_url": self.download_url,
+            "error": self.error,
+            "title": self.title,
+            "ext": self.output_ext,
+            "created_at": self.created_at,
+        }
+
+
+class InfoRequest(BaseModel):
+    url: str
+
+
+class CookieSaveRequest(BaseModel):
+    mode: Literal["none", "file", "firefox", "chrome", "edge", "brave"] = "none"
+    content: Optional[str] = None
+
+
+class PhotoItemInput(BaseModel):
+    url: str
+    index: int = 1
+    ext: str = "jpg"
+
+
+class DownloadRequest(BaseModel):
+    url: str
+    mode: Literal["video", "audio", "raw", "photo"] = "video"
+    output_format: str = "mp4"
+    quality: str = "1080"
+    audio_bitrate: str = "192"
+    raw_format_id: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    accurate_cut: bool = True
+    compatible_mp4: bool = False
+    gif_fps: int = Field(default=12, ge=5, le=24)
+    gif_width: int = Field(default=640, ge=240, le=1280)
+    # Photo & Spotify options
+    title_hint: Optional[str] = None
+    duration_hint: Optional[float] = None
+    matched_url: Optional[str] = None
+    spotify_meta: Optional[dict[str, Any]] = None
+    photo_items: list[PhotoItemInput] = Field(default_factory=list)
+    photo_quality: int = Field(default=92, ge=50, le=100)
+    zip_photos: bool = True
+
+
+app = FastAPI(title="ClipFetch — Multi-Platform Media Downloader")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+JOBS: dict[str, DownloadJob] = {}
+JOBS_LOCK = threading.Lock()
+MAIN_LOOP: Optional[asyncio.AbstractEventLoop] = None
+
+
+@app.on_event("startup")
+async def on_startup() -> None:
+    global MAIN_LOOP
+    MAIN_LOOP = asyncio.get_running_loop()
+
+
+def _emit(job: DownloadJob, force: bool = False) -> None:
+    now = time.monotonic()
+    last = getattr(job, "_last_emit", 0.0)
+    if not force and job.status == "downloading" and (now - last) < 0.12:
+        return
+    job._last_emit = now  # type: ignore[attr-defined]
+    snap = job.snapshot()
+    with job._lock:
+        queues = list(job.subscribers)
+    if MAIN_LOOP is None:
+        return
+    for q in queues:
+        try:
+            MAIN_LOOP.call_soon_threadsafe(q.put_nowait, snap)
+        except Exception:
+            pass
+
+
+def _format_speed(bps: Optional[float]) -> Optional[str]:
+    if not bps or bps <= 0:
+        return None
+    if bps >= 1024 * 1024:
+        return f"{bps / (1024 * 1024):.1f} MB/s"
+    if bps >= 1024:
+        return f"{bps / 1024:.0f} KB/s"
+    return f"{bps:.0f} B/s"
+
+
+def _format_eta(seconds: Optional[float]) -> Optional[str]:
+    if seconds is None or seconds < 0:
+        return None
+    s = int(round(seconds))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h > 0:
+        return f"{h}:{m:02d}:{sec:02d}"
+    return f"{m}:{sec:02d}"
+
+
+def _build_format_selector(req: DownloadRequest, platform: str) -> str:
+    fmt = req.output_format.lower().strip()
+    if req.mode == "raw":
+        if not req.raw_format_id or not re.fullmatch(r"[A-Za-z0-9_.\-+]+", req.raw_format_id.strip()):
+            raise HTTPException(status_code=400, detail="Invalid raw format ID.")
+        return req.raw_format_id.strip()
+
+    if req.mode == "audio":
+        if platform in {"youtube", "spotify"}:
+            if fmt == "m4a":
+                return "bestaudio[ext=m4a][vcodec=none]/bestaudio[acodec^=mp4a][vcodec=none]/bestaudio[vcodec=none]"
+            if fmt == "opus":
+                return "bestaudio[acodec=opus][vcodec=none]/bestaudio[vcodec=none]"
+            return "bestaudio[ext=webm][vcodec=none]/bestaudio[vcodec=none]"
+        # IG / FB / X often only serve muxed MP4, so allow fallback to best if no audio-only stream exists
+        return "bestaudio[vcodec=none]/bestaudio/best"
+
+    height_filter = ""
+    if req.quality != "best":
+        h = int(req.quality)
+        height_filter = f"[height<={h}]"
+
+    if fmt == "mp4" and req.compatible_mp4:
+        return (
+            f"bestvideo[vcodec^=avc]{height_filter}+bestaudio[ext=m4a]/"
+            f"bestvideo[ext=mp4]{height_filter}+bestaudio[ext=m4a]/"
+            f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+        )
+    if fmt == "mp4":
+        return (
+            f"bestvideo[ext=mp4]{height_filter}+bestaudio[ext=m4a]/"
+            f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+        )
+    if fmt == "webm":
+        return (
+            f"bestvideo[ext=webm]{height_filter}+bestaudio[ext=webm]/"
+            f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+        )
+    return f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+
+
+def _save_converted_image(raw_bytes: bytes, target_stem: str, output_fmt: str, original_ext: str, quality: int, out_dir: Path) -> Path:
+    from PIL import Image, ImageOps
+
+    fmt = output_fmt.lower().strip()
+    if fmt == "original":
+        ext = original_ext.lower().lstrip(".")
+        if ext not in {"jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff"}:
+            ext = "jpg"
+        dest = _unique_path(out_dir, target_stem, ext)
+        dest.write_bytes(raw_bytes)
+        return dest
+
+    img = Image.open(BytesIO(raw_bytes))
+    img = ImageOps.exif_transpose(img)
+
+    if fmt == "jpg":
+        if img.mode in {"RGBA", "LA", "P"}:
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode == "P":
+                img = img.convert("RGBA")
+            bg.paste(img, mask=img.split()[-1] if img.mode in {"RGBA", "LA"} else None)
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        dest = _unique_path(out_dir, target_stem, ".jpg")
+        img.save(dest, format="JPEG", quality=quality, optimize=True)
+    elif fmt == "png":
+        dest = _unique_path(out_dir, target_stem, ".png")
+        img.save(dest, format="PNG", optimize=True)
+    elif fmt == "webp":
+        dest = _unique_path(out_dir, target_stem, ".webp")
+        img.save(dest, format="WEBP", quality=quality, method=4)
+    elif fmt == "bmp":
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        dest = _unique_path(out_dir, target_stem, ".bmp")
+        img.save(dest, format="BMP")
+    elif fmt == "tiff":
+        dest = _unique_path(out_dir, target_stem, ".tiff")
+        img.save(dest, format="TIFF")
+    else:
+        dest = _unique_path(out_dir, target_stem, ".jpg")
+        img.convert("RGB").save(dest, format="JPEG", quality=quality)
+    return dest
+
+
+def _photo_download_worker(job: DownloadJob, req: DownloadRequest, platform: str) -> None:
+    job_dir = TEMP_DIR / job.id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        items = req.photo_items
+        if not items:
+            raise RuntimeError("No photos selected.")
+
+        # Validate every photo URL against allowed media CDN hosts
+        for it in items:
+            if not _is_allowed_media_cdn(it.url):
+                raise RuntimeError(f"Blocked unsupported image host: {urlparse(it.url).hostname}")
+
+        _cleanup_old_ready_files()
+        base_stem = _clean_media_title(req.title_hint or f"{platform}_photo", platform)
+        job.title = base_stem
+        job.status = "downloading"
+        job.stage_label = f"Downloading {len(items)} photo(s)..."
+        job.percent = 5.0
+        _emit(job)
+
+        saved_files: list[Path] = []
+        total_bytes = 0
+        referer = {
+            "instagram": "https://www.instagram.com/",
+            "facebook": "https://www.facebook.com/",
+            "twitter": "https://x.com/",
+            "youtube": "https://www.youtube.com/",
+        }.get(platform, "")
+        headers = {"User-Agent": BROWSER_UA, "Referer": referer}
+
+        for idx, it in enumerate(items, start=1):
+            if job.cancel_event.is_set():
+                raise RuntimeError("CANCELLED")
+            job.stage_label = f"Downloading photo {idx} of {len(items)}..."
+            job.percent = ((idx - 1) / len(items)) * 85.0
+            _emit(job)
+
+            resp = requests.get(it.url, headers=headers, timeout=25)
+            resp.raise_for_status()
+            raw = resp.content
+            total_bytes += len(raw)
+            job.downloaded_bytes = total_bytes
+
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+            guessed_ext = mimetypes.guess_extension(ctype) if ctype else None
+            orig_ext = (guessed_ext or it.ext or "jpg").lstrip(".").lower()
+            if orig_ext == "jpe":
+                orig_ext = "jpg"
+
+            part_stem = f"{base_stem}_{idx:02d}" if len(items) > 1 else base_stem
+            stem = _with_brand_suffix(part_stem)
+            if req.output_format != "original":
+                job.stage_label = f"Converting photo {idx} to {req.output_format.upper()}..."
+                _emit(job)
+
+            saved = _save_converted_image(raw, stem, req.output_format, orig_ext, req.photo_quality, job_dir)
+            saved_files.append(saved)
+
+        if len(saved_files) > 1:
+            job.status = "processing"
+            job.stage_label = "Bundling photos into ZIP..."
+            job.percent = 92.0
+            _emit(job)
+            zip_stem = _with_brand_suffix(f"{base_stem} ({len(saved_files)} photos)")
+            final_ext = ".zip"
+            final_name = f"{zip_stem}{final_ext}"
+            ready_path = READY_DIR / f"{job.id}_{final_name}"
+            with zipfile.ZipFile(ready_path, "w", compression=zipfile.ZIP_STORED) as zf:
+                for p in saved_files:
+                    zf.write(p, arcname=p.name)
+        else:
+            src = saved_files[0]
+            final_name = src.name
+            final_ext = src.suffix.lower()
+            ready_path = READY_DIR / f"{job.id}_{final_name}"
+            shutil.move(str(src), str(ready_path))
+
+        job.status = "done"
+        job.stage_label = "Ready — sending to your device..."
+        job.percent = 100.0
+        job.filename = final_name
+        job.file_path = str(ready_path)
+        job.output_ext = final_ext.lstrip(".")
+        job.file_size = ready_path.stat().st_size
+        job.download_url = f"/api/jobs/{job.id}/file"
+        _emit(job, force=True)
+    except Exception as exc:
+        msg = str(exc)
+        if job.cancel_event.is_set() or "CANCELLED" in msg:
+            job.status = "cancelled"
+            job.stage_label = "Cancelled"
+            job.error = None
+        else:
+            job.status = "error"
+            job.stage_label = "Failed"
+            job.error = msg
+        _emit(job)
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, start_sec: Optional[float], end_sec: Optional[float]) -> None:
+    if req.mode == "photo":
+        _photo_download_worker(job, req, platform)
+        return
+
+    import yt_dlp
+    from yt_dlp.utils import DownloadCancelled, download_range_func
+
+    job_dir = TEMP_DIR / job.id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_path = _find_binary("ffmpeg")
+
+    try:
+        if not ffmpeg_path and (req.mode == "audio" or req.output_format != "raw" or start_sec is not None or end_sec is not None):
+            raise RuntimeError("FFmpeg was not found. Please install FFmpeg to merge formats, convert audio, or trim timestamps.")
+
+        _cleanup_old_ready_files()
+        job.status = "fetching"
+        job.stage_label = "Preparing download..."
+        _emit(job, force=True)
+
+        # Skip redundant extract_info call if frontend already supplied title/duration
+        # (saves 5–12 seconds on every download on both laptop & mobile!)
+        # For Spotify, download audio from the matched YouTube URL; for Instagram, resolve /share/ links
+        effective_url = req.matched_url if (platform == "spotify" and req.matched_url) else req.url
+        effective_platform = "youtube" if (platform == "spotify" and req.matched_url) else platform
+        if effective_platform == "instagram":
+            effective_url = _resolve_instagram_share(effective_url)
+
+        if req.title_hint:
+            title = _clean_media_title(req.title_hint, platform)
+            duration = float(req.duration_hint) if (req.duration_hint is not None and req.duration_hint > 0) else None
+        elif platform == "spotify":
+            sp = _fetch_spotify_track(req.url)
+            effective_url = sp["matched_url"]
+            effective_platform = "youtube"
+            title = _clean_media_title(sp["title"], platform)
+            duration = sp.get("duration")
+        else:
+            info_opts = _base_ydl_opts(effective_platform)
+            info_opts["skip_download"] = True
+            with yt_dlp.YoutubeDL(info_opts) as ydl:
+                meta = ydl.extract_info(effective_url, download=False)
+            if not meta:
+                raise RuntimeError("Could not fetch video information.")
+            if "entries" in meta and meta["entries"]:
+                meta = next((e for e in meta["entries"] if e), None)
+            if not meta:
+                raise RuntimeError("No playable video found.")
+            raw_ch = meta.get("uploader") or meta.get("channel") or platform.capitalize()
+            title = _clean_media_title(meta.get("title"), platform, raw_ch)
+            duration = float(meta["duration"]) if meta.get("duration") is not None else None
+        job.title = title
+
+        if start_sec is not None and duration is not None and start_sec >= duration:
+            raise RuntimeError(
+                f"Start time ({_format_ts_human(start_sec)}) is past the video duration ({_format_ts_human(duration)})."
+            )
+        if end_sec is not None and duration is not None and end_sec > duration + 1:
+            end_sec = duration
+
+        is_trimmed = start_sec is not None or end_sec is not None
+        range_start = start_sec if start_sec is not None else 0.0
+        range_end = end_sec if end_sec is not None else (duration if duration is not None else None)
+        target_duration = (range_end - range_start) if (is_trimmed and range_end is not None) else duration
+
+        if job.cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user.")
+
+        fmt = req.output_format.lower().strip()
+        selector = _build_format_selector(req, platform)
+
+        def progress_hook(d: dict[str, Any]) -> None:
+            if job.cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user.")
+            status = d.get("status")
+            if status == "downloading":
+                job.status = "downloading"
+                job.stage_label = "Downloading clip..." if is_trimmed else ("Downloading audio stream..." if req.mode == "audio" else "Downloading...")
+                downloaded = d.get("downloaded_bytes") or 0
+                total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                job.downloaded_bytes = int(downloaded)
+                job.total_bytes = int(total) if total else None
+                if total and total > 0:
+                    job.percent = min(98.0, max(0.0, (downloaded / total) * 100.0))
+                else:
+                    pct_str = (d.get("_percent_str") or "").strip().replace("%", "")
+                    try:
+                        job.percent = min(98.0, max(0.0, float(pct_str)))
+                    except ValueError:
+                        pass
+                job.speed = _format_speed(d.get("speed"))
+                job.eta = _format_eta(d.get("eta"))
+                _emit(job)
+            elif status == "finished":
+                job.status = "processing"
+                job.stage_label = "Processing media..."
+                job.speed = None
+                job.eta = None
+                job.percent = max(job.percent, 92.0)
+                _emit(job)
+
+        def pp_hook(d: dict[str, Any]) -> None:
+            if job.cancel_event.is_set():
+                raise DownloadCancelled("Cancelled by user.")
+            if d.get("status") == "started":
+                pp_name = d.get("postprocessor") or "Processing"
+                job.status = "processing"
+                if "Merger" in pp_name:
+                    job.stage_label = "Merging video & audio..."
+                elif "ExtractAudio" in pp_name:
+                    job.stage_label = f"Encoding to {fmt.upper()}..."
+                elif "VideoConvertor" in pp_name:
+                    job.stage_label = f"Converting to {fmt.upper()}..."
+                else:
+                    job.stage_label = "Finalizing file..."
+                job.percent = max(job.percent, 94.0)
+                _emit(job)
+
+        ydl_opts = _base_ydl_opts(effective_platform)
+        ydl_opts.update(
+            {
+                "format": selector,
+                "outtmpl": str(job_dir / "output.%(ext)s"),
+                "progress_hooks": [progress_hook],
+                "postprocessor_hooks": [pp_hook],
+                "overwrites": True,
+                "noplaylist": True,
+            }
+        )
+
+        # Pre-fetch Spotify cover art concurrently while downloading audio (saves ~1-2s!)
+        cover_holder: dict[str, Optional[tuple[bytes, str]]] = {"data": None}
+        cover_thread: Optional[threading.Thread] = None
+        if req.mode == "audio" and req.spotify_meta and req.spotify_meta.get("cover_url"):
+            cu = req.spotify_meta["cover_url"]
+            if _is_allowed_media_cdn(cu):
+                def _fetch_cover() -> None:
+                    try:
+                        r = requests.get(cu, headers={"User-Agent": BROWSER_UA}, timeout=8)
+                        if r.status_code == 200 and r.content:
+                            cover_holder["data"] = (r.content, (r.headers.get("Content-Type") or "image/jpeg").split(";")[0])
+                    except Exception:
+                        pass
+                cover_thread = threading.Thread(target=_fetch_cover, daemon=True)
+                cover_thread.start()
+
+        # For audio mode, download the tiny audio-only stream FIRST (super fast with 8 parallel fragments)
+        # and then do ONE fast single-pass FFmpeg trim+encode (eliminates slow double-encoding!)
+        if is_trimmed and req.mode != "audio":
+            end_for_range = end_sec if end_sec is not None else float("inf")
+            ydl_opts["download_ranges"] = download_range_func(None, [(range_start, end_for_range)])
+            if req.accurate_cut:
+                ydl_opts["force_keyframes_at_cuts"] = True
+            job.status = "downloading"
+            job.stage_label = "Downloading & trimming segment..."
+            job.percent = 12.0
+            _emit(job, force=True)
+
+        if req.mode == "video":
+            if fmt == "mp4":
+                ydl_opts["merge_output_format"] = "mp4"
+            elif fmt == "mkv":
+                ydl_opts["merge_output_format"] = "mkv"
+            elif fmt == "webm":
+                ydl_opts["merge_output_format"] = "webm"
+            else:
+                ydl_opts["merge_output_format"] = "mkv"
+        elif req.mode == "raw":
+            if "+" in selector:
+                ydl_opts["merge_output_format"] = "mkv"
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([effective_url])
+        except Exception as dl_exc:
+            if "cookiesfrombrowser" in ydl_opts and _is_cookie_lock_error(str(dl_exc)):
+                retry_opts = dict(ydl_opts)
+                retry_opts.pop("cookiesfrombrowser", None)
+                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                    ydl.download([effective_url])
+            else:
+                raise
+
+        if job.cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user.")
+
+        produced = [
+            p for p in job_dir.iterdir()
+            if p.is_file() and not p.name.endswith((".part", ".ytdl", ".temp"))
+        ]
+        if not produced:
+            raise RuntimeError("Download finished, but no output file was created.")
+        produced.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        current_file = produced[0]
+
+        # Fast single-pass FFmpeg trim + encode for ALL audio modes (3–4x faster MP3 via compression_level 7!)
+        if req.mode == "audio" and ffmpeg_path:
+            is_direct = req.audio_bitrate == "source" and fmt in {"m4a", "opus"}
+            already_target = current_file.suffix.lower() == f".{fmt}"
+            if is_direct and already_target and not is_trimmed:
+                # Zero FFmpeg work — instant native M4A/OPUS!
+                pass
+            else:
+                job.status = "processing"
+                job.stage_label = (
+                    f"Remuxing native {fmt.upper()}..." if is_direct else f"Fast-encoding to {fmt.upper()}..."
+                )
+                job.percent = 94.0
+                _emit(job, force=True)
+
+                out_audio = job_dir / f"final.{fmt}"
+                cmd = [ffmpeg_path, "-y"]
+                if is_trimmed:
+                    if start_sec is not None and start_sec > 0:
+                        cmd += ["-ss", f"{start_sec:.3f}"]
+                    if end_sec is not None:
+                        cmd += ["-to", f"{end_sec:.3f}"]
+                cmd += ["-i", str(current_file), "-vn", "-threads", "0"]
+
+                if is_direct:
+                    cmd += ["-c:a", "copy"]
+                elif fmt == "mp3":
+                    # compression_level 7 is ~3-4x faster in libmp3lame with nearly identical quality
+                    cmd += ["-c:a", "libmp3lame", "-b:a", f"{req.audio_bitrate}k", "-compression_level", "7"]
+                elif fmt == "m4a":
+                    cmd += ["-c:a", "aac", "-b:a", f"{req.audio_bitrate}k"]
+                elif fmt == "aac":
+                    cmd += ["-c:a", "aac", "-b:a", f"{req.audio_bitrate}k"]
+                elif fmt == "opus":
+                    cmd += ["-c:a", "libopus", "-b:a", f"{req.audio_bitrate}k", "-compression_level", "5"]
+                elif fmt == "ogg":
+                    cmd += ["-c:a", "libvorbis", "-b:a", f"{req.audio_bitrate}k"]
+                elif fmt == "wav":
+                    cmd += ["-c:a", "pcm_s16le"]
+                elif fmt == "flac":
+                    cmd += ["-c:a", "flac", "-compression_level", "3"]
+                else:
+                    cmd += ["-c:a", "copy"]
+
+                cmd.append(str(out_audio))
+                _run_ffmpeg(cmd, job.cancel_event, duration=target_duration)
+                current_file = out_audio
+
+        if req.mode == "video" and ffmpeg_path:
+            if fmt == "gif":
+                job.status = "processing"
+                job.stage_label = "Generating high-quality GIF..."
+                job.percent = 95.0
+                _emit(job)
+                gif_path = job_dir / "final.gif"
+                vf = (
+                    f"fps={req.gif_fps},scale={req.gif_width}:-1:flags=lanczos,"
+                    "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer"
+                )
+                _run_ffmpeg(
+                    [ffmpeg_path, "-y", "-i", str(current_file), "-vf", vf, "-loop", "0", str(gif_path)],
+                    job.cancel_event,
+                    duration=target_duration,
+                )
+                current_file = gif_path
+
+            elif fmt == "avi":
+                job.status = "processing"
+                job.stage_label = "Encoding to AVI..."
+                job.percent = 95.0
+                _emit(job)
+                avi_path = job_dir / "final.avi"
+                _run_ffmpeg(
+                    [
+                        ffmpeg_path, "-y", "-i", str(current_file),
+                        "-c:v", "mpeg4", "-q:v", "3", "-c:a", "libmp3lame", "-b:a", "192k", str(avi_path),
+                    ],
+                    job.cancel_event,
+                    duration=target_duration,
+                )
+                current_file = avi_path
+
+            elif fmt == "mov":
+                vcodec, acodec = _probe_codecs(ffmpeg_path, current_file)
+                mov_path = job_dir / "final.mov"
+                job.status = "processing"
+                if vcodec == "h264" and acodec in {"aac", "pcm_s16le", None}:
+                    job.stage_label = "Remuxing to MOV..."
+                    cmd = [ffmpeg_path, "-y", "-i", str(current_file), "-c", "copy", "-movflags", "+faststart", str(mov_path)]
+                else:
+                    job.stage_label = "Transcoding to compatible MOV..."
+                    cmd = [
+                        ffmpeg_path, "-y", "-i", str(current_file),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mov_path),
+                    ]
+                _run_ffmpeg(cmd, job.cancel_event, duration=target_duration)
+                current_file = mov_path
+
+            elif fmt == "mp4" and req.compatible_mp4:
+                vcodec, acodec = _probe_codecs(ffmpeg_path, current_file)
+                if vcodec not in {"h264", None} or acodec not in {"aac", None}:
+                    job.status = "processing"
+                    job.stage_label = "Re-encoding to H.264/AAC MP4..."
+                    job.percent = 95.0
+                    _emit(job)
+                    mp4_path = job_dir / "final.mp4"
+                    _run_ffmpeg(
+                        [
+                            ffmpeg_path, "-y", "-i", str(current_file),
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(mp4_path),
+                        ],
+                        job.cancel_event,
+                        duration=target_duration,
+                    )
+                    current_file = mp4_path
+
+            elif fmt == "webm":
+                vcodec, acodec = _probe_codecs(ffmpeg_path, current_file)
+                if current_file.suffix.lower() != ".webm" or vcodec not in {"vp9", "vp8", "av1", None}:
+                    job.status = "processing"
+                    job.stage_label = "Transcoding to WebM..."
+                    job.percent = 95.0
+                    _emit(job)
+                    webm_path = job_dir / "final.webm"
+                    _run_ffmpeg(
+                        [
+                            ffmpeg_path, "-y", "-i", str(current_file),
+                            "-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0",
+                            "-c:a", "libopus", "-b:a", "128k", str(webm_path),
+                        ],
+                        job.cancel_event,
+                        duration=target_duration,
+                    )
+                    current_file = webm_path
+
+        # Embed Spotify track tags & pre-fetched album cover art (best-effort)
+        if req.mode == "audio" and req.spotify_meta:
+            if cover_thread:
+                cover_thread.join(timeout=3)
+            job.status = "processing"
+            job.stage_label = "Embedding cover art & song info..."
+            job.percent = 98.0
+            _emit(job, force=True)
+            _embed_audio_tags(current_file, req.spotify_meta, prefetched_cover=cover_holder["data"])
+
+        stem = _clean_media_title(title, platform)
+        if is_trimmed:
+            start_lbl = _format_ts_file(range_start)
+            end_lbl = _format_ts_file(range_end) if range_end is not None else "end"
+            stem = f"{stem} [{start_lbl}_to_{end_lbl}]"
+        if req.mode == "video" and req.quality != "best" and fmt != "gif":
+            stem = f"{stem} ({req.quality}p)"
+        elif req.mode == "audio":
+            if req.audio_bitrate == "source":
+                stem = f"{stem} (direct)"
+            elif fmt not in {"wav", "flac"}:
+                stem = f"{stem} ({req.audio_bitrate}k)"
+        stem = _with_brand_suffix(stem)
+
+        final_ext = current_file.suffix.lower() or f".{fmt}"
+        final_name = f"{stem}{final_ext}"
+        ready_path = READY_DIR / f"{job.id}_{final_name}"
+        shutil.move(str(current_file), str(ready_path))
+
+        job.status = "done"
+        job.stage_label = "Ready — sending to your device..."
+        job.percent = 100.0
+        job.speed = None
+        job.eta = None
+        job.filename = final_name
+        job.file_path = str(ready_path)
+        job.output_ext = final_ext.lstrip(".")
+        job.file_size = ready_path.stat().st_size
+        job.download_url = f"/api/jobs/{job.id}/file"
+        _emit(job, force=True)
+
+    except Exception as exc:
+        msg = str(exc)
+        if job.cancel_event.is_set() or "CANCELLED" in msg or "Cancelled by user" in msg:
+            job.status = "cancelled"
+            job.stage_label = "Cancelled"
+            job.error = None
+        else:
+            job.status = "error"
+            job.stage_label = "Failed"
+            job.error = re.sub(r"\x1b\[[0-9;]*m", "", msg)
+        _emit(job)
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    import yt_dlp
+
+    ffmpeg = _find_binary("ffmpeg")
+    ffprobe = _find_binary("ffprobe")
+    deno = _find_binary("deno")
+    node = _find_binary("node")
+
+    try:
+        import gallery_dl  # noqa: F401
+        has_gdl = True
+    except Exception:
+        has_gdl = False
+
+    return {
+        "status": "ok",
+        "yt_dlp_version": yt_dlp.version.__version__,
+        "gallery_dl": has_gdl,
+        "ffmpeg": bool(ffmpeg),
+        "ffmpeg_version": _get_version(ffmpeg, ["-version"]),
+        "ffprobe": bool(ffprobe),
+        "js_runtime": "deno" if deno else ("node" if node else None),
+        "js_runtime_version": _get_version(deno, ["--version"]) if deno else (_get_version(node, ["--version"]) if node else None),
+        "direct_download": True,
+        "cookie_mode": _load_cookie_mode(),
+        "has_cookie_file": COOKIES_FILE.is_file(),
+    }
+
+
+@app.get("/api/thumb")
+async def proxy_thumb(url: str = Query(...)) -> Response:
+    if not _is_allowed_media_cdn(url):
+        raise HTTPException(status_code=400, detail="Unsupported thumbnail host.")
+    try:
+        r = await asyncio.to_thread(
+            requests.get,
+            url,
+            headers={"User-Agent": BROWSER_UA},
+            timeout=12,
+        )
+        r.raise_for_status()
+        ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
+        return Response(content=r.content, media_type=ctype, headers={"Cache-Control": "public, max-age=3600"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not load thumbnail.") from exc
+
+
+@app.get("/api/media-proxy")
+async def proxy_media(request: Request, url: str = Query(...)) -> StreamingResponse:
+    """Range-capable video proxy strictly restricted to official media CDN domains.
+    Allows HTML5 <video> preview and timestamp seeking for Instagram, Facebook, and X videos."""
+    if not _is_allowed_media_cdn(url):
+        raise HTTPException(status_code=400, detail="Unsupported media host.")
+
+    host = (urlparse(url).hostname or "").lower()
+    referer = ""
+    if "instagram" in host or "cdninstagram" in host:
+        referer = "https://www.instagram.com/"
+    elif "fbcdn" in host or "facebook" in host:
+        referer = "https://www.facebook.com/"
+    elif "twimg" in host or "twitter" in host or "x.com" in host:
+        referer = "https://x.com/"
+
+    req_headers: dict[str, str] = {"User-Agent": BROWSER_UA}
+    if referer:
+        req_headers["Referer"] = referer
+    range_header = request.headers.get("range")
+    if range_header:
+        req_headers["Range"] = range_header
+
+    try:
+        upstream = requests.get(url, headers=req_headers, stream=True, timeout=20)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not stream preview video.") from exc
+
+    if upstream.status_code >= 400:
+        upstream.close()
+        raise HTTPException(status_code=upstream.status_code, detail="Upstream media unavailable.")
+
+    resp_headers: dict[str, str] = {"Accept-Ranges": "bytes"}
+    for h in ("Content-Length", "Content-Range", "Cache-Control"):
+        if h in upstream.headers:
+            resp_headers[h] = upstream.headers[h]
+    media_type = upstream.headers.get("Content-Type", "video/mp4").split(";")[0]
+
+    def _iter_chunks():
+        try:
+            for chunk in upstream.iter_content(chunk_size=262144):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return StreamingResponse(
+        _iter_chunks(),
+        status_code=upstream.status_code,
+        media_type=media_type,
+        headers=resp_headers,
+    )
+
+
+@app.get("/api/cookies/status")
+async def cookies_status() -> dict[str, Any]:
+    return {
+        "mode": _load_cookie_mode(),
+        "has_file": COOKIES_FILE.is_file(),
+        "file_size": COOKIES_FILE.stat().st_size if COOKIES_FILE.is_file() else 0,
+    }
+
+
+@app.post("/api/cookies")
+async def save_cookies(payload: CookieSaveRequest) -> dict[str, Any]:
+    if payload.mode == "file":
+        if payload.content is not None and payload.content.strip():
+            COOKIES_FILE.write_text(payload.content.strip() + "\n", encoding="utf-8")
+        elif not COOKIES_FILE.is_file():
+            raise HTTPException(status_code=400, detail="Paste or upload a Netscape cookies.txt file first.")
+    _save_cookie_mode(payload.mode)
+    return {
+        "ok": True,
+        "mode": payload.mode,
+        "has_file": COOKIES_FILE.is_file(),
+    }
+
+
+@app.delete("/api/cookies")
+async def clear_cookies() -> dict[str, Any]:
+    COOKIES_FILE.unlink(missing_ok=True)
+    _save_cookie_mode("none")
+    return {"ok": True, "mode": "none", "has_file": False}
+
+
+@app.post("/api/info")
+async def media_info(payload: InfoRequest) -> dict[str, Any]:
+    url, platform = _validate_media_url(payload.url)
+    try:
+        return await asyncio.to_thread(_extract_info_sync, url, platform)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
+        raise HTTPException(status_code=422, detail=clean) from exc
+
+
+@app.post("/api/download")
+async def start_download(payload: DownloadRequest) -> dict[str, Any]:
+    url, platform = _validate_media_url(payload.url)
+    fmt = payload.output_format.lower().strip()
+
+    if payload.mode == "video":
+        if fmt not in VIDEO_FORMATS:
+            raise HTTPException(status_code=400, detail=f"Unsupported video format: {fmt}")
+        if payload.quality not in VALID_VIDEO_QUALITIES:
+            raise HTTPException(status_code=400, detail=f"Unsupported video quality: {payload.quality}")
+    elif payload.mode == "audio":
+        if fmt not in AUDIO_FORMATS:
+            raise HTTPException(status_code=400, detail=f"Unsupported audio format: {fmt}")
+        if payload.audio_bitrate not in VALID_AUDIO_BITRATES:
+            raise HTTPException(status_code=400, detail=f"Unsupported audio bitrate: {payload.audio_bitrate}")
+    elif payload.mode == "raw":
+        if not payload.raw_format_id:
+            raise HTTPException(status_code=400, detail="Select a raw format ID first.")
+    elif payload.mode == "photo":
+        if fmt not in IMAGE_FORMATS:
+            raise HTTPException(status_code=400, detail=f"Unsupported photo format: {fmt}")
+        if not payload.photo_items:
+            raise HTTPException(status_code=400, detail="Select at least one photo to download.")
+
+    start_sec = _parse_timestamp(payload.start_time) if payload.mode != "photo" else None
+    end_sec = _parse_timestamp(payload.end_time) if payload.mode != "photo" else None
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise HTTPException(status_code=400, detail="End timestamp must be greater than start timestamp.")
+
+    clean_req = payload.model_copy(update={"url": url, "output_format": fmt})
+    job = DownloadJob(id=uuid.uuid4().hex[:12], url=url)
+    with JOBS_LOCK:
+        JOBS[job.id] = job
+
+    t = threading.Thread(target=_download_worker, args=(job, clean_req, platform, start_sec, end_sec), daemon=True)
+    t.start()
+    return job.snapshot()
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str) -> dict[str, Any]:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job.snapshot()
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str) -> StreamingResponse:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    with job._lock:
+        job.subscribers.append(queue)
+
+    async def event_stream():
+        try:
+            initial = job.snapshot()
+            yield f"data: {json.dumps(initial)}\n\n"
+            if initial["status"] in {"done", "error", "cancelled"}:
+                return
+            while True:
+                try:
+                    data = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield f"data: {json.dumps(data)}\n\n"
+                    if data["status"] in {"done", "error", "cancelled"}:
+                        break
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            with job._lock:
+                if queue in job.subscribers:
+                    job.subscribers.remove(queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str) -> dict[str, Any]:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    job.cancel_event.set()
+    if job.status in {"queued", "fetching", "downloading", "processing"}:
+        job.stage_label = "Cancelling..."
+        _emit(job)
+    return {"ok": True}
+
+
+@app.get("/api/jobs/{job_id}/file")
+async def download_job_file(job_id: str, request: Request, background_tasks: BackgroundTasks) -> StreamingResponse:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job or not job.file_path or not job.filename:
+        raise HTTPException(status_code=404, detail="Job file not ready or already cleaned up.")
+    path = _resolve_safe_ready_file(Path(job.file_path))
+    file_size = path.stat().st_size
+    media_type = MIME_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    encoded_name = quote(job.filename)
+
+    # Full HTTP Range (206 Partial Content) support for mobile download managers & resume
+    start = 0
+    end = file_size - 1
+    status_code = 200
+    range_header = request.headers.get("range")
+    if range_header:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if m:
+            s_str, e_str = m.groups()
+            if s_str:
+                start = int(s_str)
+            if e_str:
+                end = min(file_size - 1, int(e_str))
+            if not s_str and e_str:
+                start = max(0, file_size - int(e_str))
+                end = file_size - 1
+            if start >= file_size or start > end:
+                raise HTTPException(status_code=416, detail="Requested range not satisfiable.")
+            status_code = 206
+
+    content_length = end - start + 1
+    headers = {
+        "Content-Disposition": f"attachment; filename*=utf-8''{encoded_name}",
+        "Content-Length": str(content_length),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if status_code == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+    # Only schedule deferred cleanup after a full download request (not early Range probes)
+    if status_code == 200 or end >= file_size - 1:
+        def _deferred_cleanup(p: Path) -> None:
+            time.sleep(240)
+            p.unlink(missing_ok=True)
+        background_tasks.add_task(_deferred_cleanup, path)
+
+    # 1 MB chunks for maximum throughput on localhost, Wi-Fi/hotspot, and Tailscale
+    def _stream_range():
+        remaining = content_length
+        with open(path, "rb") as f:
+            f.seek(start)
+            while remaining > 0:
+                chunk = f.read(min(1048576, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        _stream_range(),
+        status_code=status_code,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+@app.get("/api/history")
+async def list_history() -> dict[str, Any]:
+    _cleanup_old_ready_files()
+    with JOBS_LOCK:
+        recent = [
+            j.snapshot()
+            for j in sorted(JOBS.values(), key=lambda x: x.created_at, reverse=True)
+            if j.status == "done" and j.filename
+        ][:15]
+    return {"files": recent}

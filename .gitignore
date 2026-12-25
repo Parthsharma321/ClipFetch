@@ -1,0 +1,21 @@
+# Python virtual environment & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Private cookies & local auth settings (NEVER commit!)
+.auth/
+cookies.txt
+
+# Temporary files & downloaded media
+.tmp/
+downloads/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
