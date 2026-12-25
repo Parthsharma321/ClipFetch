@@ -1,4 +1,4 @@
-name: Build ClipFetch Android APK
+name: Build ClipFetch Android APK (Standalone)
 
 on:
   workflow_dispatch:
@@ -28,25 +28,28 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build optimized Release APK (R8 + Resource Shrinking)
+      - name: Build 100% Standalone Release APKs (arm64-v8a + armeabi-v7a + universal)
         working-directory: android
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Copy & rename APK
+      - name: Collect & rename APKs
         run: |
           mkdir -p apk_out
-          cp android/app/build/outputs/apk/release/app-release.apk apk_out/ClipFetch-Android-v1.0.0.apk
+          for f in android/app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$f")
+            cp "$f" "apk_out/ClipFetch-Standalone-${base}"
+          done
           cp LICENSE apk_out/
           ls -lh apk_out/
 
-      - name: Upload APK artifact
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ClipFetch-Android-APK
+          name: ClipFetch-Android-Standalone-APKs
           path: apk_out/
 
-      - name: Attach APK to GitHub Release (on v* tags)
+      - name: Attach APKs to GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: apk_out/ClipFetch-Android-v1.0.0.apk
+          files: apk_out/*.apk
