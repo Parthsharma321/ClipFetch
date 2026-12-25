@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClipFetch — YouTube, Instagram, Facebook, X & Spotify Downloader</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"></polygon>
+          </svg>
+        </div>
+        <div>
+          <h1>ClipFetch</h1>
+          <span class="brand-sub">localhost · YouTube · Instagram · Facebook · X · Spotify</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="health-pills" id="healthPills" title="Local engine status">
+          <span class="pill" id="pillYtdlp"><span class="dot"></span>yt-dlp</span>
+          <span class="pill" id="pillFfmpeg"><span class="dot"></span>FFmpeg</span>
+          <span class="pill" id="pillJs"><span class="dot"></span>JS</span>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="cookiesBtn" title="Configure optional cookies for private/login-gated Instagram, Facebook & X posts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span id="cookiesBtnLabel">Cookies</span>
+        </button>
+        <button class="icon-btn" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- URL Search Hero -->
+    <section class="url-section">
+      <form class="url-bar" id="urlForm" autocomplete="off">
+        <div class="url-input-wrap">
+          <svg class="url-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+          </svg>
+          <input
+            type="text"
+            id="urlInput"
+            placeholder="Paste a link from YouTube, Instagram, Facebook, X, or Spotify…"
+            spellcheck="false"
+            aria-label="Media URL"
+          />
+          <button type="button" class="btn-inline hidden" id="clearUrlBtn" title="Clear">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+          <button type="button" class="btn-inline" id="pasteBtn" title="Paste from clipboard">Paste</button>
+        </div>
+        <button type="submit" class="btn btn-primary" id="fetchBtn">
+          <span class="btn-text">Load Media</span>
+          <span class="spinner hidden" id="fetchSpinner"></span>
+        </button>
+      </form>
+      <div class="platform-hints">
+        <span class="plat-dot yt">YouTube</span>
+        <span class="plat-dot ig">Instagram</span>
+        <span class="plat-dot fb">Facebook</span>
+        <span class="plat-dot x">X / Twitter</span>
+        <span class="plat-dot sp">Spotify</span>
+        <span class="hint-sep">·</span>
+        <span class="hint-text">Videos, Songs, Reels, Shorts, Audio &amp; Photos</span>
+      </div>
+      <div class="alert alert-error hidden" id="globalError" role="alert"></div>
+    </section>
+
+    <!-- Main Studio Workspace -->
+    <main class="workspace hidden" id="workspace">
+      <div class="studio-grid">
+        <!-- Left column: Preview & metadata -->
+        <aside class="card preview-card">
+          <!-- Realistic Spotify Mini-Player (shown only for Spotify tracks) -->
+          <div class="spotify-player hidden" id="spotifyPlayer">
+            <div class="sp-bg" id="spBg"></div>
+            <div class="sp-content">
+              <div class="sp-top">
+                <img id="spCover" class="sp-cover" src="" alt="Album cover" />
+                <div class="sp-info">
+                  <div class="sp-badges">
+                    <span class="sp-pill">Spotify</span>
+                    <span class="sp-pill ghost" id="spPreviewTag">30s Preview</span>
+                  </div>
+                  <h2 id="spTitle">Song Title</h2>
+                  <p class="sp-artist" id="spArtist">Artist</p>
+                  <p class="sp-meta mono" id="spMeta"></p>
+                </div>
+              </div>
+
+              <div class="sp-controls" id="spAudioControls">
+                <button type="button" class="sp-play-btn" id="spPlayBtn" aria-label="Play preview">
+                  <svg class="sp-icon-play" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"></polygon></svg>
+                  <svg class="sp-icon-pause hidden" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+                </button>
+                <div class="sp-progress-col">
+                  <input type="range" class="sp-seek" id="spSeek" min="0" max="30" step="0.1" value="0" aria-label="Preview seek" />
+                  <div class="sp-time-row mono">
+                    <span id="spCurrentTime">0:00</span>
+                    <span id="spDurationTime">0:30</span>
+                  </div>
+                </div>
+              </div>
+              <div class="sp-embed-fallback hidden" id="spEmbedFallback"></div>
+              <audio id="spAudio" preload="none"></audio>
+              <p class="sp-note">Full song with HD album cover &amp; tags downloads below.</p>
+            </div>
+          </div>
+
+          <div class="media-frame" id="mediaFrame">
+            <img id="videoThumb" src="" alt="Media thumbnail" />
+            <div id="ytPlayerMount" class="yt-player-mount hidden"></div>
+            <video id="html5Preview" class="yt-player-mount hidden" controls playsinline preload="metadata"></video>
+            <button type="button" class="thumb-play-btn hidden" id="loadPreviewBtn" title="Load interactive preview player to scrub timestamps">
+              <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+              <span>Preview Player</span>
+            </button>
+            <span class="platform-badge hidden" id="platformBadge">YouTube</span>
+            <span class="duration-badge" id="videoDurationBadge">0:00</span>
+          </div>
+
+          <div class="meta-body">
+            <h2 id="videoTitle">Media Title</h2>
+            <div class="meta-row">
+              <span class="meta-channel" id="videoChannel">Author</span>
+              <span class="meta-sep hidden" id="viewsSep">•</span>
+              <span id="videoViews"></span>
+              <span class="meta-sep hidden" id="dateSep">•</span>
+              <span id="videoDate"></span>
+            </div>
+
+            <div class="player-capture hidden" id="playerCapture">
+              <button type="button" class="btn btn-secondary btn-sm" id="setStartFromPlayer">
+                Set Start = Current
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="setEndFromPlayer">
+                Set End = Current
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right column: Timestamp trimmer + Format & Quality controls -->
+        <div class="controls-col">
+          <!-- Timestamp Trimmer (shown for videos) -->
+          <section class="card" id="trimCard">
+            <div class="card-header">
+              <div>
+                <h3>Timestamp Range</h3>
+                <p class="card-sub">Download the whole video or cut any exact segment.</p>
+              </div>
+              <div class="header-actions">
+                <span class="clip-badge" id="clipLengthBadge">Full video</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="resetTrimBtn">Reset</button>
+              </div>
+            </div>
+
+            <div class="range-track-wrap" id="rangeWrap">
+              <div class="range-rail"></div>
+              <div class="range-fill" id="rangeFill"></div>
+              <input type="range" id="rangeStart" min="0" max="100" step="0.1" value="0" aria-label="Start time slider" />
+              <input type="range" id="rangeEnd" min="0" max="100" step="0.1" value="100" aria-label="End time slider" />
+            </div>
+
+            <div class="ts-inputs-grid">
+              <div class="ts-field">
+                <label for="startTimeInput">Start Time</label>
+                <div class="ts-control">
+                  <button type="button" class="nudge-btn" data-target="start" data-delta="-1" title="Minus 1s">−1s</button>
+                  <input type="text" id="startTimeInput" class="mono" placeholder="0:00" spellcheck="false" />
+                  <button type="button" class="nudge-btn" data-target="start" data-delta="1" title="Plus 1s">+1s</button>
+                </div>
+              </div>
+
+              <div class="ts-field">
+                <label for="endTimeInput">End Time</label>
+                <div class="ts-control">
+                  <button type="button" class="nudge-btn" data-target="end" data-delta="-1" title="Minus 1s">−1s</button>
+                  <input type="text" id="endTimeInput" class="mono" placeholder="End" spellcheck="false" />
+                  <button type="button" class="nudge-btn" data-target="end" data-delta="1" title="Plus 1s">+1s</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="chapters-wrap hidden" id="chaptersWrap">
+              <span class="mini-label">Chapters (click to select clip)</span>
+              <div class="chapters-list" id="chaptersList"></div>
+            </div>
+
+            <div class="option-row">
+              <label class="toggle">
+                <input type="checkbox" id="accurateCutToggle" checked />
+                <span class="toggle-ui"></span>
+                <span>Frame-accurate cut <small class="muted">(re-encodes edges so timestamps match exactly)</small></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- Format & Quality -->
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h3>Format &amp; Quality</h3>
+                <p class="card-sub">Export as video, audio-only, photo, GIF, or any raw stream ID.</p>
+              </div>
+            </div>
+
+            <div class="segmented-tabs" role="tablist" id="modeTabs">
+              <button type="button" class="tab active" data-mode="video" role="tab" aria-selected="true" id="videoTabBtn">Video</button>
+              <button type="button" class="tab" data-mode="audio" role="tab" aria-selected="false" id="audioTabBtn">Audio Only</button>
+              <button type="button" class="tab hidden" data-mode="photo" role="tab" aria-selected="false" id="photoTabBtn">Photos</button>
+              <button type="button" class="tab" data-mode="raw" role="tab" aria-selected="false" id="rawTabBtn">Raw Formats</button>
+            </div>
+
+            <!-- Video Mode Panel -->
+            <div class="mode-panel" id="panelVideo">
+              <div class="control-group">
+                <span class="mini-label">Container / Format</span>
+                <div class="chip-grid" id="videoFormatChips">
+                  <button type="button" class="chip active" data-format="mp4">MP4</button>
+                  <button type="button" class="chip" data-format="mkv">MKV</button>
+                  <button type="button" class="chip" data-format="webm">WebM</button>
+                  <button type="button" class="chip" data-format="mov">MOV</button>
+                  <button type="button" class="chip" data-format="avi">AVI</button>
+                  <button type="button" class="chip" data-format="gif">GIF</button>
+                </div>
+              </div>
+
+              <div class="control-group" id="videoQualityGroup">
+                <span class="mini-label">Resolution</span>
+                <div class="chip-grid" id="videoQualityChips"></div>
+              </div>
+
+              <div class="option-row" id="mp4CompatRow">
+                <label class="toggle">
+                  <input type="checkbox" id="compatibleMp4Toggle" />
+                  <span class="toggle-ui"></span>
+                  <span>Universal H.264 / AAC compatibility <small class="muted">(best for Premiere, iOS &amp; WhatsApp)</small></span>
+                </label>
+              </div>
+
+              <div class="gif-options hidden" id="gifOptions">
+                <div class="gif-field">
+                  <label for="gifFps">GIF FPS <span class="mono" id="gifFpsVal">12</span></label>
+                  <input type="range" id="gifFps" min="5" max="24" value="12" />
+                </div>
+                <div class="gif-field">
+                  <label for="gifWidth">GIF Width <span class="mono" id="gifWidthVal">640px</span></label>
+                  <input type="range" id="gifWidth" min="240" max="1280" step="80" value="640" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Audio Mode Panel -->
+            <div class="mode-panel hidden" id="panelAudio">
+              <div class="control-group">
+                <span class="mini-label">Audio Format</span>
+                <div class="chip-grid" id="audioFormatChips">
+                  <button type="button" class="chip active" data-format="mp3">MP3</button>
+                  <button type="button" class="chip" data-format="m4a">M4A</button>
+                  <button type="button" class="chip" data-format="wav">WAV</button>
+                  <button type="button" class="chip" data-format="flac">FLAC</button>
+                  <button type="button" class="chip" data-format="ogg">OGG</button>
+                  <button type="button" class="chip" data-format="opus">OPUS</button>
+                  <button type="button" class="chip" data-format="aac">AAC</button>
+                </div>
+              </div>
+
+              <div class="control-group" id="audioBitrateGroup">
+                <span class="mini-label">Audio Bitrate</span>
+                <div class="chip-grid" id="audioBitrateChips">
+                  <button type="button" class="chip hidden" data-bitrate="source" id="sourceBitrateChip">Direct (no re-encode)</button>
+                  <button type="button" class="chip" data-bitrate="320">320 kbps</button>
+                  <button type="button" class="chip" data-bitrate="256">256 kbps</button>
+                  <button type="button" class="chip active" data-bitrate="192">192 kbps</button>
+                  <button type="button" class="chip" data-bitrate="128">128 kbps</button>
+                  <button type="button" class="chip" data-bitrate="96">96 kbps</button>
+                  <button type="button" class="chip" data-bitrate="48">48 kbps</button>
+                </div>
+                <p class="audio-note" id="audioNativeNote">Downloads the audio-only stream directly (never video when audio-only is available). Native zero-re-encode formats: <strong>M4A</strong> &amp; <strong>OPUS</strong>.</p>
+                <p class="lossless-note hidden" id="losslessNote">Lossless audio format — bitrate setting not needed.</p>
+              </div>
+            </div>
+
+            <!-- Photo Mode Panel -->
+            <div class="mode-panel hidden" id="panelPhoto">
+              <div class="control-group">
+                <span class="mini-label">Image Format</span>
+                <div class="chip-grid" id="photoFormatChips">
+                  <button type="button" class="chip active" data-format="original">Original</button>
+                  <button type="button" class="chip" data-format="jpg">JPG</button>
+                  <button type="button" class="chip" data-format="png">PNG</button>
+                  <button type="button" class="chip" data-format="webp">WebP</button>
+                  <button type="button" class="chip" data-format="bmp">BMP</button>
+                  <button type="button" class="chip" data-format="tiff">TIFF</button>
+                </div>
+              </div>
+
+              <div class="gif-options hidden" id="photoQualityRow">
+                <div class="gif-field" style="grid-column: 1 / -1">
+                  <label for="photoQuality">Image Quality <span class="mono" id="photoQualityVal">92%</span></label>
+                  <input type="range" id="photoQuality" min="50" max="100" value="92" />
+                </div>
+              </div>
+
+              <div class="control-group" style="margin-top:14px">
+                <div class="photo-gallery-head">
+                  <span class="mini-label" style="margin:0">Select Photos (<span id="selectedPhotoCount">0</span>)</span>
+                  <div class="header-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" id="selectAllPhotosBtn">All</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="clearPhotosBtn">None</button>
+                  </div>
+                </div>
+                <div class="photo-grid" id="photoGrid"></div>
+                <div class="empty-state hidden" id="noPhotosState">No photos found in this post. Try Video or Audio mode.</div>
+              </div>
+
+              <div class="option-row hidden" id="zipPhotosRow">
+                <label class="toggle">
+                  <input type="checkbox" id="zipPhotosToggle" checked />
+                  <span class="toggle-ui"></span>
+                  <span>Bundle multiple photos into a single <strong>.ZIP</strong> archive</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Raw Formats Panel -->
+            <div class="mode-panel hidden" id="panelRaw">
+              <div class="raw-toolbar">
+                <div class="chip-grid small" id="rawFilterChips">
+                  <button type="button" class="chip active" data-filter="all">All</button>
+                  <button type="button" class="chip" data-filter="video+audio">Video + Audio</button>
+                  <button type="button" class="chip" data-filter="video">Video Only</button>
+                  <button type="button" class="chip" data-filter="audio">Audio Only</button>
+                </div>
+                <input type="text" id="rawCustomId" class="mono raw-id-input" placeholder="e.g. 137+140" title="Selected format ID (supports video_id+audio_id)" />
+              </div>
+              <div class="raw-table-wrap">
+                <table class="raw-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Type</th>
+                      <th>Ext</th>
+                      <th>Quality</th>
+                      <th>Codecs</th>
+                      <th>Bitrate</th>
+                      <th>Size</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rawTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Action Bar -->
+            <div class="action-bar">
+              <div class="summary-group">
+                <div class="summary-pill mono" id="selectionSummary">MP4 · 1080p · Full video</div>
+                <div class="size-pill mono hidden" id="selectionSize">—</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-lg" id="downloadBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>Download</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- Active Download Progress Card -->
+    <section class="card progress-card hidden" id="progressCard">
+      <div class="progress-head">
+        <div>
+          <div class="progress-status-row">
+            <span class="status-badge" id="jobStatusBadge">Working</span>
+            <h3 id="jobStageLabel">Preparing download…</h3>
+          </div>
+          <p class="card-sub mono" id="jobFilename"></p>
+        </div>
+        <div class="progress-actions">
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="cancelJobBtn">Cancel</button>
+          <a class="btn btn-secondary btn-sm hidden" id="saveFileBtn" download>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span>Download Again</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="progress-bar-track">
+        <div class="progress-bar-fill" id="progressBarFill" style="width: 0%"></div>
+      </div>
+
+      <div class="progress-meta mono">
+        <span id="jobPercent">0%</span>
+        <span id="jobSpeed"></span>
+        <span id="jobEta"></span>
+        <span id="jobBytes"></span>
+      </div>
+
+      <div class="alert alert-error hidden" id="jobError"></div>
+    </section>
+
+    <!-- Recent Downloads (this session) -->
+    <section class="card history-card" id="historyCard">
+      <div class="card-header">
+        <div>
+          <h3>Recent Downloads</h3>
+          <p class="card-sub">Files download directly to your device and auto-clean from the server.</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="refreshHistoryBtn">Refresh</button>
+        </div>
+      </div>
+      <div class="history-list" id="historyList">
+        <div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, or X above.</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Optional Cookies Modal -->
+  <div class="modal-backdrop hidden" id="cookiesModal" role="dialog" aria-modal="true" aria-labelledby="cookiesModalTitle">
+    <div class="modal-card">
+      <div class="card-header" style="margin-bottom:10px">
+        <div>
+          <h3 id="cookiesModalTitle">Optional Cookies (Instagram / Facebook / X)</h3>
+          <p class="card-sub">Only needed for login-gated posts, carousels, or private accounts. Stored locally in <code>.auth/</code>.</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeCookiesModal" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <div class="control-group">
+        <span class="mini-label">Cookie Source</span>
+        <div class="chip-grid" id="cookieModeChips">
+          <button type="button" class="chip active" data-cmode="none">None</button>
+          <button type="button" class="chip" data-cmode="file">cookies.txt</button>
+          <button type="button" class="chip" data-cmode="firefox">Firefox</button>
+          <button type="button" class="chip" data-cmode="chrome">Chrome</button>
+          <button type="button" class="chip" data-cmode="edge">Edge</button>
+          <button type="button" class="chip" data-cmode="brave">Brave</button>
+        </div>
+        <p class="audio-note">Tip: On Windows, Chrome/Edge lock their cookie database while open. <strong>cookies.txt</strong> (exported via "Get cookies.txt LOCALLY") or <strong>Firefox</strong> works most reliably.</p>
+      </div>
+
+      <div class="control-group hidden" id="cookieFileSection" style="margin-top:12px">
+        <span class="mini-label">Upload or Paste Netscape cookies.txt</span>
+        <input type="file" id="cookieFileInput" accept=".txt" class="file-input" />
+        <textarea id="cookieTextInput" class="mono cookie-textarea" rows="5" placeholder="# Netscape HTTP Cookie File&#10;.instagram.com	TRUE	/	TRUE	..."></textarea>
+      </div>
+
+      <div class="action-bar" style="margin-top:14px">
+        <button type="button" class="btn btn-ghost btn-sm" id="clearCookiesBtn">Clear Cookies</button>
+        <button type="button" class="btn btn-primary btn-sm" id="saveCookiesBtn">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/static/app.js?v=10"></script>
+</body>
+</html>
