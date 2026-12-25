@@ -519,6 +519,24 @@ html[data-theme="light"] .alert-error { color: #b91c1c; }
 .media-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .media-frame img.contain { object-fit: contain; }
 
+/* Photo posts: adapt preview frame to the photo's real aspect ratio without cropping */
+.media-frame.photo-mode {
+  aspect-ratio: auto;
+  min-height: 180px;
+  max-height: 70vh;
+  background: var(--bg-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.media-frame.photo-mode img {
+  width: 100%;
+  height: auto;
+  max-height: 70vh;
+  object-fit: contain;
+}
+
 .yt-player-mount,
 .yt-player-mount iframe,
 video.yt-player-mount {
@@ -847,13 +865,13 @@ video.yt-player-mount {
 
 .photo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 10px;
+  align-items: start;
 }
 
 .photo-tile {
   position: relative;
-  aspect-ratio: 1 / 1;
   border-radius: 10px;
   overflow: hidden;
   border: 2px solid var(--border);
@@ -864,7 +882,7 @@ video.yt-player-mount {
 
 .photo-tile:hover { border-color: var(--border-strong); }
 .photo-tile.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.photo-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-tile img { width: 100%; height: auto; max-height: 320px; object-fit: contain; display: block; }
 
 .photo-tile .photo-check {
   position: absolute;
