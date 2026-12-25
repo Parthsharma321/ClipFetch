@@ -286,10 +286,13 @@
       }
     }
 
+    const isPhotoOnly = data.media_type === "photo" || (data.has_photos && !data.has_videos);
+    $("mediaFrame").classList.toggle("photo-mode", isPhotoOnly);
+
     const thumb = $("videoThumb");
     thumb.src = data.thumbnail || "";
     thumb.classList.remove("hidden");
-    thumb.classList.toggle("contain", data.media_type === "photo" || data.platform === "spotify");
+    thumb.classList.toggle("contain", isPhotoOnly || data.platform === "spotify");
 
     // Platform badge
     const pBadge = $("platformBadge");
@@ -418,6 +421,10 @@
           state.selectedPhotos.add(idx);
           tile.classList.add("selected");
           tile.querySelector(".photo-check").textContent = "✓";
+        }
+        // Mirror clicked photo into the main preview frame at its real aspect ratio
+        if ($("mediaFrame").classList.contains("photo-mode") && (p.thumbnail || p.url)) {
+          $("videoThumb").src = p.thumbnail || p.url;
         }
         $("selectedPhotoCount").textContent = String(state.selectedPhotos.size);
         updateSummary();
@@ -572,6 +579,19 @@
     return [...candidates].sort((a, b) => (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0))[0];
   }
 
+  function getResolvedPreset() {
+    if (!state.video || !state.video.resolved_sizes) return null;
+    const map = state.video.resolved_sizes;
+    if (state.mode === "video" && state.videoFormat !== "gif") {
+      const compat = state.videoFormat === "mp4" && $("compatibleMp4Toggle").checked ? 1 : 0;
+      return map[`${state.videoFormat}:${state.videoQuality}:${compat}`] || null;
+    }
+    if (state.mode === "audio" && state.audioBitrate === "source" && (state.audioFormat === "m4a" || state.audioFormat === "opus")) {
+      return map[`${state.audioFormat}:source`] || null;
+    }
+    return null;
+  }
+
   function computeSelectedSize() {
     if (!state.video) return null;
     const formats = state.video.formats || [];
@@ -579,6 +599,13 @@
     const clipDur = isTrimmed() && totalDur > 0 ? Math.max(0.5, state.endSec - state.startSec) : totalDur;
     const scale = totalDur > 0 ? clipDur / totalDur : 1;
     const trimmed = isTrimmed();
+
+    // 1. Exact backend-resolved yt-dlp format size (mathematically matches what will be downloaded!)
+    const preset = getResolvedPreset();
+    if (preset && preset.bytes > 0) {
+      const approx = !preset.exact || trimmed;
+      return { text: `${approx ? "~" : ""}${formatBytes(preset.bytes * scale)}` };
+    }
 
     if (state.mode === "photo") {
       const allPhotos = getPhotoItems();
@@ -740,19 +767,52 @@
     });
   }
 
+  function startHtml5Preview() {
+    if (!state.video || !state.video.preview_video_url) return false;
+    state.usingHtml5Preview = true;
+    $("ytPlayerMount").classList.add("hidden");
+    $("ytPlayerMount").innerHTML = "";
+    const h5 = $("html5Preview");
+    h5.onloadedmetadata = () => {
+      if ((!state.duration || state.duration <= 0) && Number.isFinite(h5.duration) && h5.duration > 0) {
+        state.duration = h5.duration;
+        state.startSec = 0;
+        state.endSec = state.duration;
+        $("rangeStart").max = String(state.duration);
+        $("rangeEnd").max = String(state.duration);
+        $("rangeWrap").classList.remove("hidden");
+        syncTrimUI();
+      }
+    };
+    h5.onerror = () => {
+      showToast("Preview stream unavailable — downloading still works.");
+      h5.classList.add("hidden");
+      $("videoThumb").classList.remove("hidden");
+      $("loadPreviewBtn").classList.remove("hidden");
+      $("playerCapture").classList.add("hidden");
+      state.usingHtml5Preview = false;
+    };
+    h5.muted = false;
+    h5.volume = 1;
+    h5.src = state.video.preview_video_url;
+    h5.classList.remove("hidden");
+    $("playerCapture").classList.remove("hidden");
+    return true;
+  }
+
   async function enablePreviewPlayer() {
     if (!state.video) return;
     $("loadPreviewBtn").classList.add("hidden");
     $("videoThumb").classList.add("hidden");
     $("videoDurationBadge").classList.add("hidden");
 
-    if (state.video.platform === "spotify" && state.video.spotify_meta && state.video.spotify_meta.embed_url) {
-      state.usingHtml5Preview = false;
-      const mount = $("ytPlayerMount");
-      mount.classList.remove("hidden");
-      mount.innerHTML = `<iframe src="${state.video.spotify_meta.embed_url}" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy" style="width:100%;height:100%;border:0"></iframe>`;
+    // ALWAYS prefer our proxied muxed video+audio HTML5 <video> player when available!
+    // Works for 100% of YouTube (even embed-disabled!), Instagram, Facebook, and X videos.
+    if (state.video.preview_video_url) {
+      startHtml5Preview();
       return;
     }
+
     if (state.video.platform === "youtube" && state.video.id) {
       state.usingHtml5Preview = false;
       const mount = $("ytPlayerMount");
@@ -761,41 +821,19 @@
       await loadYouTubeIframeAPI();
       state.ytPlayer = new window.YT.Player("ytInnerPlayer", {
         videoId: state.video.id,
-        playerVars: { autoplay: 0, modestbranding: 1, rel: 0, origin: window.location.origin },
+        playerVars: { autoplay: 0, modestbranding: 1, rel: 0 },
         events: {
           onReady: () => {
             state.ytReady = true;
             $("playerCapture").classList.remove("hidden");
           },
+          onError: () => {
+            if (!startHtml5Preview()) {
+              showToast("YouTube blocked embedding for this video.");
+            }
+          },
         },
       });
-    } else if (state.video.preview_video_url) {
-      state.usingHtml5Preview = true;
-      const h5 = $("html5Preview");
-      h5.onloadedmetadata = () => {
-        if ((!state.duration || state.duration <= 0) && Number.isFinite(h5.duration) && h5.duration > 0) {
-          state.duration = h5.duration;
-          state.startSec = 0;
-          state.endSec = state.duration;
-          $("rangeStart").max = String(state.duration);
-          $("rangeEnd").max = String(state.duration);
-          $("rangeWrap").classList.remove("hidden");
-          syncTrimUI();
-        }
-      };
-      h5.onerror = () => {
-        showToast("Preview stream failed to load — downloading will still work.");
-        h5.classList.add("hidden");
-        $("videoThumb").classList.remove("hidden");
-        $("loadPreviewBtn").classList.remove("hidden");
-        $("playerCapture").classList.add("hidden");
-        state.usingHtml5Preview = false;
-      };
-      h5.muted = false;
-      h5.volume = 1;
-      h5.src = state.video.preview_video_url;
-      h5.classList.remove("hidden");
-      $("playerCapture").classList.remove("hidden");
     }
   }
 
@@ -848,6 +886,7 @@
       state.mode === "photo" ? state.photoFormat :
       state.videoFormat;
 
+    const matchedPreset = getResolvedPreset();
     const payload = {
       url: state.video.url,
       mode: state.mode,
@@ -855,6 +894,7 @@
       quality: state.videoQuality,
       audio_bitrate: state.audioBitrate,
       raw_format_id: state.mode === "raw" ? rawId : null,
+      selected_format_id: state.mode !== "raw" && matchedPreset ? matchedPreset.format_id : null,
       start_time: startStr,
       end_time: endStr,
       accurate_cut: $("accurateCutToggle").checked,

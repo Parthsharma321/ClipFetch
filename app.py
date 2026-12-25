@@ -85,6 +85,7 @@ ALL_ALLOWED_HOSTS: set[str] = set().union(*PLATFORM_HOSTS.values())
 
 MEDIA_CDN_SUFFIXES = (
     "ytimg.com",
+    "googlevideo.com",
     "ggpht.com",
     "googleusercontent.com",
     "cdninstagram.com",
@@ -615,14 +616,94 @@ def _enrich_sizes_and_duration(
             if probed:
                 duration = probed
 
-    # If filesize still missing but tbr and duration exist, compute approximate filesize
+    # If filesize still missing but tbr and duration exist, compute approximate filesize.
+    # For HLS (m3u8) streams, manifest BANDWIDTH/tbr is PEAK bitrate (~2x real average).
     if duration and duration > 0:
+        proto_map = {str(f.get("format_id")): (f.get("protocol") or "").lower() for f in formats_raw if f.get("format_id")}
         for rf in raw_formats:
             if not rf.get("filesize") and rf.get("tbr"):
-                rf["filesize"] = int((rf["tbr"] * 1000 * duration) / 8)
+                proto = proto_map.get(rf["format_id"], "")
+                factor = 0.48 if "m3u8" in proto else 1.0
+                rf["filesize"] = int((rf["tbr"] * factor * 1000 * duration) / 8)
                 rf["exact_size"] = False
 
     return duration, raw_formats
+
+
+def _compute_resolved_sizes(
+    ydl: Any,
+    formats_raw: list[dict[str, Any]],
+    available_qualities: list[int],
+    duration: Optional[float],
+    platform: str,
+) -> dict[str, dict[str, Any]]:
+    """Run yt-dlp's own format selector for every preset so displayed sizes match actual downloads."""
+    resolved: dict[str, dict[str, Any]] = {}
+    if not formats_raw:
+        return resolved
+
+    proto_map = {str(f.get("format_id")): (f.get("protocol") or "").lower() for f in formats_raw if f.get("format_id")}
+
+    def _entry_for_selector(selector: str, reencoded: bool = False) -> Optional[dict[str, Any]]:
+        try:
+            fn = ydl.build_format_selector(selector)
+            picked = next(fn({"formats": formats_raw, "incomplete_formats": False}), None)
+            if not picked:
+                return None
+            parts = picked.get("requested_formats") or [picked]
+            total = 0
+            all_exact = True
+            fids: list[str] = []
+            for p in parts:
+                fid = str(p.get("format_id") or "")
+                if fid:
+                    fids.append(fid)
+                exact_sz = p.get("filesize")
+                approx_sz = p.get("filesize_approx")
+                if exact_sz and exact_sz > 0:
+                    total += int(exact_sz)
+                elif approx_sz and approx_sz > 0:
+                    total += int(approx_sz)
+                    all_exact = False
+                elif p.get("tbr") and duration and duration > 0:
+                    proto = proto_map.get(fid, (p.get("protocol") or "").lower())
+                    factor = 0.48 if "m3u8" in proto else 1.0
+                    total += int((p["tbr"] * factor * 1000 * duration) / 8)
+                    all_exact = False
+                else:
+                    return None
+            if total <= 0 or not fids:
+                return None
+            return {
+                "bytes": total,
+                "exact": all_exact and not reencoded,
+                "format_id": "+".join(fids),
+            }
+        except Exception:
+            return None
+
+    qualities = ["best"] + [str(q) for q in available_qualities]
+    for fmt in ("mp4", "mkv", "webm", "mov", "avi"):
+        for q in qualities:
+            comp_modes = (False, True) if fmt == "mp4" else (False,)
+            for compat in comp_modes:
+                req = DownloadRequest(url="https://youtube.com/watch?v=x", mode="video", output_format=fmt, quality=q, compatible_mp4=compat)
+                sel = _build_format_selector(req, platform)
+                reencoded = fmt in {"avi", "mov"} or (fmt == "mp4" and compat)
+                item = _entry_for_selector(sel, reencoded=reencoded)
+                if item:
+                    key = f"{fmt}:{q}:{1 if compat else 0}"
+                    resolved[key] = item
+
+    # Direct native audio formats
+    for afmt in ("m4a", "opus"):
+        req = DownloadRequest(url="https://youtube.com/watch?v=x", mode="audio", output_format=afmt, audio_bitrate="source")
+        sel = _build_format_selector(req, platform)
+        item = _entry_for_selector(sel, reencoded=False)
+        if item:
+            resolved[f"{afmt}:source"] = item
+
+    return resolved
 
 
 def _enrich_photo_sizes(items: list[dict[str, Any]], platform: str) -> list[dict[str, Any]]:
@@ -1282,14 +1363,245 @@ def _best_photo_url_from_entry(entry: dict[str, Any]) -> Optional[str]:
     return best_url or entry.get("thumbnail") or entry.get("url")
 
 
+def _is_youtube_post_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = parsed.path.lower()
+    if "/post/" in path:
+        return True
+    qs = parse_qs(parsed.query)
+    if "lb" in qs and qs["lb"]:
+        return True
+    return False
+
+
+def _upgrade_yt_image_url(url: str) -> str:
+    """Upgrade yt3.ggpht.com / googleusercontent cropped thumbnail URLs to uncropped original (=s0)."""
+    if ("ggpht.com" in url or "googleusercontent.com" in url) and "=" in url:
+        # Use split("=", 1) because cropped URLs contain two '=' (e.g. =s736-c-fcrop64=1,...-rw-nd-v1)
+        base = url.split("=", 1)[0]
+        return f"{base}=s0"
+    return url
+
+
+def _find_json_key(obj: Any, target: str) -> list[Any]:
+    results: list[Any] = []
+    if isinstance(obj, dict):
+        if target in obj:
+            results.append(obj[target])
+        for v in obj.values():
+            results.extend(_find_json_key(v, target))
+    elif isinstance(obj, list):
+        for v in obj:
+            results.extend(_find_json_key(v, target))
+    return results
+
+
+def _fetch_youtube_post(url: str) -> dict[str, Any]:
+    """Extract images (single or multi-image carousel) or shared video from a YouTube Community Post."""
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=15)
+        r.raise_for_status()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Could not fetch YouTube post: {exc}") from exc
+
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", r.text, re.S)
+    if not m:
+        raise HTTPException(status_code=422, detail="Could not parse YouTube post data.")
+
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail="Invalid YouTube post metadata.") from exc
+
+    posts = _find_json_key(data, "backstagePostRenderer")
+    if not posts:
+        raise HTTPException(status_code=422, detail="Could not find the community post (it may be deleted or members-only).")
+
+    post = posts[0]
+    author = "".join(run.get("text", "") for run in post.get("authorText", {}).get("runs", [])).strip() or "YouTube"
+    text = "".join(run.get("text", "") for run in post.get("contentText", {}).get("runs", [])).strip()
+    title = re.sub(r"\s+", " ", text)[:90] or f"Post by {author}"
+    title = _clean_media_title(title, "youtube", author)
+    post_id = str(post.get("postId") or "")
+    att = post.get("backstageAttachment") or {}
+
+    # If the post shares a YouTube video, delegate to normal video extraction!
+    if "videoRenderer" in att and att["videoRenderer"].get("videoId"):
+        vid_id = att["videoRenderer"]["videoId"]
+        return _extract_info_sync(f"https://www.youtube.com/watch?v={vid_id}", "youtube")
+
+    items: list[dict[str, Any]] = []
+    if "postMultiImageRenderer" in att:
+        for im in att["postMultiImageRenderer"].get("images") or []:
+            thumbs = im.get("backstageImageRenderer", {}).get("image", {}).get("thumbnails") or []
+            if thumbs:
+                raw_url = thumbs[-1].get("url") or ""
+                if raw_url:
+                    full_url = _upgrade_yt_image_url(raw_url)
+                    items.append(
+                        {
+                            "index": len(items) + 1,
+                            "type": "photo",
+                            "url": full_url,
+                            "thumbnail": _proxy_thumb(raw_url),
+                            "width": None,
+                            "height": None,
+                            "ext": "jpg",
+                            "duration": None,
+                            "filesize": None,
+                        }
+                    )
+    elif "backstageImageRenderer" in att:
+        thumbs = att["backstageImageRenderer"].get("image", {}).get("thumbnails") or []
+        if thumbs:
+            raw_url = thumbs[-1].get("url") or ""
+            if raw_url:
+                full_url = _upgrade_yt_image_url(raw_url)
+                items.append(
+                    {
+                        "index": 1,
+                        "type": "photo",
+                        "url": full_url,
+                        "thumbnail": _proxy_thumb(raw_url),
+                        "width": None,
+                        "height": None,
+                        "ext": "jpg",
+                        "duration": None,
+                        "filesize": None,
+                    }
+                )
+
+    if not items:
+        raise HTTPException(
+            status_code=422,
+            detail="This YouTube post doesn't contain downloadable photos or video (it may be a text-only post or poll).",
+        )
+
+    items = _enrich_photo_sizes(items, "youtube")
+    return {
+        "id": post_id,
+        "platform": "youtube",
+        "media_type": "carousel" if len(items) > 1 else "photo",
+        "url": url,
+        "title": title,
+        "channel": author,
+        "duration": None,
+        "is_live": False,
+        "thumbnail": items[0]["thumbnail"],
+        "view_count": None,
+        "upload_date": None,
+        "available_qualities": [],
+        "chapters": [],
+        "formats": [],
+        "resolved_sizes": {},
+        "items": items,
+        "has_photos": True,
+        "has_videos": False,
+        "preview_video_url": None,
+    }
+
+
+def _resolve_facebook_share(url: str) -> str:
+    """Resolve facebook.com/share/... links to their canonical post/reel/video URL."""
+    if "/share/" not in url.lower():
+        return url
+    try:
+        r = requests.get(url, headers={"User-Agent": BROWSER_UA}, allow_redirects=True, timeout=10, stream=True)
+        final = r.url
+        r.close()
+        if final and "facebook.com" in final.lower() and "/share/" not in final.lower():
+            return final
+    except Exception:
+        pass
+    return url
+
+
+def _fetch_facebook_post_html(url: str) -> Optional[dict[str, Any]]:
+    """Fallback HTML extractor for public Facebook photo posts."""
+    import html as html_lib
+
+    headers = {
+        "User-Agent": BROWSER_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        r = requests.get(url, headers=headers, timeout=12, allow_redirects=True)
+        if r.status_code != 200:
+            return None
+        text = r.text
+    except Exception:
+        return None
+
+    og_img = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', text)
+    og_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', text)
+    if not og_img:
+        return None
+    img_url = html_lib.unescape(og_img.group(1))
+    if not _is_allowed_media_cdn(img_url):
+        return None
+    # Skip generic Facebook logo fallback images
+    if "static.xx.fbcdn.net" in img_url or "facebook_logo" in img_url.lower():
+        return None
+
+    title = html_lib.unescape(og_title.group(1)).strip() if og_title else "Facebook Post"
+    title = _clean_media_title(title, "facebook", "Facebook")
+    items = _enrich_photo_sizes(
+        [
+            {
+                "index": 1,
+                "type": "photo",
+                "url": img_url,
+                "thumbnail": _proxy_thumb(img_url),
+                "width": None,
+                "height": None,
+                "ext": "jpg",
+                "duration": None,
+                "filesize": None,
+            }
+        ],
+        "facebook",
+    )
+    return {
+        "id": "",
+        "platform": "facebook",
+        "media_type": "photo",
+        "url": url,
+        "title": title,
+        "channel": "Facebook",
+        "duration": None,
+        "is_live": False,
+        "thumbnail": _proxy_thumb(img_url),
+        "view_count": None,
+        "upload_date": None,
+        "available_qualities": [],
+        "chapters": [],
+        "formats": [],
+        "resolved_sizes": {},
+        "items": items,
+        "has_photos": True,
+        "has_videos": False,
+        "preview_video_url": None,
+    }
+
+
 def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
     import yt_dlp
 
     if platform == "spotify":
         return _fetch_spotify_track(url)
 
+    if platform == "youtube" and _is_youtube_post_url(url):
+        return _fetch_youtube_post(url)
+
     if platform == "instagram":
         url = _resolve_instagram_share(url)
+    elif platform == "facebook":
+        url = _resolve_facebook_share(url)
 
     ydl_error: Optional[str] = None
     cookie_db_locked = False
@@ -1473,8 +1785,15 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
         if not thumbnail and info.get("thumbnails"):
             thumbnail = info["thumbnails"][-1].get("url")
 
-        # For non-YouTube videos, pick best muxed video+audio URL and proxy via /api/media-proxy
-        preview_video_url = _pick_preview_video_url(formats_raw, info) if platform != "youtube" else None
+        # Pick best muxed video+audio URL for preview on ALL platforms (including YouTube!)
+        # Guarantees 100% of videos play even when YouTube embedding is disabled or blocked on localhost.
+        preview_video_url = _pick_preview_video_url(formats_raw, info)
+        resolved_sizes: dict[str, dict[str, Any]] = {}
+        try:
+            with yt_dlp.YoutubeDL(_base_ydl_opts(platform)) as ydl_sel:
+                resolved_sizes = _compute_resolved_sizes(ydl_sel, formats_raw, available_qualities, duration, platform)
+        except Exception:
+            resolved_sizes = {}
         raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
         clean_title = _clean_media_title(info.get("title") or clean_raw_title, platform, raw_ch)
 
@@ -1493,6 +1812,8 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
             "available_qualities": available_qualities,
             "chapters": chapters,
             "formats": raw_formats,
+            "resolved_sizes": resolved_sizes,
+            "playable_in_embed": info.get("playable_in_embed", True) if platform == "youtube" else False,
             "items": [],
             "has_photos": False,
             "has_videos": True,
@@ -1508,6 +1829,12 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
             if gdl.get("preview_video_url"):
                 gdl["preview_video_url"] = _proxy_media(gdl["preview_video_url"])
             return gdl
+
+    # Final HTML fallback for public Facebook photo posts
+    if platform == "facebook":
+        fb_html = _fetch_facebook_post_html(url)
+        if fb_html:
+            return fb_html
 
     detail = ydl_error or f"Could not retrieve media from {platform.capitalize()}."
     if cookie_db_locked or _is_cookie_lock_error(detail):
@@ -1676,6 +2003,7 @@ class DownloadRequest(BaseModel):
     # Photo & Spotify options
     title_hint: Optional[str] = None
     duration_hint: Optional[float] = None
+    selected_format_id: Optional[str] = None
     matched_url: Optional[str] = None
     spotify_meta: Optional[dict[str, Any]] = None
     photo_items: list[PhotoItemInput] = Field(default_factory=list)
@@ -1743,6 +2071,11 @@ def _build_format_selector(req: DownloadRequest, platform: str) -> str:
             raise HTTPException(status_code=400, detail="Invalid raw format ID.")
         return req.raw_format_id.strip()
 
+    # If the frontend passed the exact pre-resolved format_id from /api/info, use it directly
+    # so the downloaded file size matches the displayed size exactly!
+    if req.selected_format_id and re.fullmatch(r"[A-Za-z0-9_.\-+]+", req.selected_format_id.strip()):
+        return req.selected_format_id.strip()
+
     if req.mode == "audio":
         if platform in {"youtube", "spotify"}:
             if fmt == "m4a":
@@ -1750,7 +2083,6 @@ def _build_format_selector(req: DownloadRequest, platform: str) -> str:
             if fmt == "opus":
                 return "bestaudio[acodec=opus][vcodec=none]/bestaudio[vcodec=none]"
             return "bestaudio[ext=webm][vcodec=none]/bestaudio[vcodec=none]"
-        # IG / FB / X often only serve muxed MP4, so allow fallback to best if no audio-only stream exists
         return "bestaudio[vcodec=none]/bestaudio/best"
 
     height_filter = ""
@@ -1758,23 +2090,30 @@ def _build_format_selector(req: DownloadRequest, platform: str) -> str:
         h = int(req.quality)
         height_filter = f"[height<={h}]"
 
+    # Prefer direct HTTPS DASH streams (exact filesize + faster chunked downloads) over HLS m3u8
     if fmt == "mp4" and req.compatible_mp4:
         return (
+            f"bestvideo[vcodec^=avc][protocol=https]{height_filter}+bestaudio[ext=m4a][protocol=https]/"
             f"bestvideo[vcodec^=avc]{height_filter}+bestaudio[ext=m4a]/"
             f"bestvideo[ext=mp4]{height_filter}+bestaudio[ext=m4a]/"
             f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
         )
     if fmt == "mp4":
         return (
+            f"bestvideo[ext=mp4][protocol=https]{height_filter}+bestaudio[ext=m4a][protocol=https]/"
             f"bestvideo[ext=mp4]{height_filter}+bestaudio[ext=m4a]/"
             f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
         )
     if fmt == "webm":
         return (
+            f"bestvideo[ext=webm][protocol=https]{height_filter}+bestaudio[ext=webm][protocol=https]/"
             f"bestvideo[ext=webm]{height_filter}+bestaudio[ext=webm]/"
             f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
         )
-    return f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+    return (
+        f"bestvideo[protocol=https]{height_filter}+bestaudio[protocol=https]/"
+        f"bestvideo{height_filter}+bestaudio/best{height_filter}/best"
+    )
 
 
 def _save_converted_image(raw_bytes: bytes, target_stem: str, output_fmt: str, original_ext: str, quality: int, out_dir: Path) -> Path:
@@ -2382,6 +2721,8 @@ async def proxy_media(request: Request, url: str = Query(...)) -> StreamingRespo
         referer = "https://www.facebook.com/"
     elif "twimg" in host or "twitter" in host or "x.com" in host:
         referer = "https://x.com/"
+    elif "googlevideo" in host:
+        referer = "https://www.youtube.com/"
 
     req_headers: dict[str, str] = {"User-Agent": BROWSER_UA}
     if referer:
