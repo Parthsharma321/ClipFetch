@@ -1,4 +1,7 @@
-# Keep ClipFetch JS / WebView interfaces and BuildConfig
 -keepattributes *Annotation*
 -keep class com.parthsharma.clipfetch.** { *; }
--dontwarn android.webkit.**
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.**
+-dontwarn com.yausername.**
