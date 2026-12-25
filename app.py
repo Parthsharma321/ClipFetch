@@ -24,11 +24,23 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
-TEMP_DIR = BASE_DIR / ".tmp"
+if getattr(sys, "frozen", False):
+    RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    EXE_DIR = Path(sys.executable).resolve().parent
+    if os.name == "nt":
+        DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipFetch"
+    else:
+        DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "ClipFetch"
+else:
+    RESOURCE_DIR = Path(__file__).resolve().parent
+    EXE_DIR = RESOURCE_DIR
+    DATA_DIR = RESOURCE_DIR
+
+BASE_DIR = RESOURCE_DIR
+STATIC_DIR = RESOURCE_DIR / "static"
+TEMP_DIR = DATA_DIR / ".tmp"
 READY_DIR = TEMP_DIR / "ready"
-AUTH_DIR = BASE_DIR / ".auth"
+AUTH_DIR = DATA_DIR / ".auth"
 COOKIES_FILE = AUTH_DIR / "cookies.txt"
 SETTINGS_FILE = AUTH_DIR / "settings.json"
 
@@ -139,6 +151,12 @@ MIME_TYPES = {
 
 def _discover_extra_bin_dirs() -> list[Path]:
     dirs: list[Path] = []
+    # Check portable bin/ folder right beside ClipFetch.exe / app.py first
+    portable_bin = EXE_DIR / "bin"
+    if portable_bin.is_dir():
+        dirs.append(portable_bin)
+    if EXE_DIR not in dirs and getattr(sys, "frozen", False):
+        dirs.append(EXE_DIR)
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         winget_links = Path(local_app_data) / "Microsoft" / "WinGet" / "Links"
@@ -950,6 +968,9 @@ def _fetch_fxtwitter(url: str) -> Optional[dict[str, Any]]:
 
 
 def _fetch_gallery_dl(url: str, platform: str) -> Optional[dict[str, Any]]:
+    # When frozen as ClipFetch.exe, sys.executable is NOT python.exe — skip subprocess -m gallery_dl safely
+    if getattr(sys, "frozen", False):
+        return None
     args = [sys.executable, "-m", "gallery_dl", "--dump-json"]
     mode = _load_cookie_mode()
     if mode == "file" and COOKIES_FILE.is_file():
@@ -1906,8 +1927,21 @@ def _run_ffmpeg(cmd: list[str], cancel_event: threading.Event, progress_cb=None,
                 m = re.search(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", line)
                 if m:
                     secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
-                    pct = min(99.0, max(0.0, (secs / duration) * 100.0))
-                    progress_cb(pct)
+                    pct = min(98.0, max(1.0, (secs / duration) * 100.0))
+                    sm = re.search(r"speed=\s*([\d.]+x)", line)
+                    spd = sm.group(1) if sm else None
+                    eta = None
+                    if sm:
+                        try:
+                            factor = float(sm.group(1).rstrip("x"))
+                            if factor > 0:
+                                eta = max(0.0, (duration - secs) / factor)
+                        except ValueError:
+                            pass
+                    try:
+                        progress_cb(pct, spd, eta)
+                    except TypeError:
+                        progress_cb(pct)
 
     t = threading.Thread(target=_read_stderr, daemon=True)
     t.start()
@@ -2411,42 +2445,124 @@ def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, star
                 cover_thread = threading.Thread(target=_fetch_cover, daemon=True)
                 cover_thread.start()
 
-        # For audio mode, download the tiny audio-only stream FIRST (super fast with 8 parallel fragments)
-        # and then do ONE fast single-pass FFmpeg trim+encode (eliminates slow double-encoding!)
-        if is_trimmed and req.mode != "audio":
-            end_for_range = end_sec if end_sec is not None else float("inf")
-            ydl_opts["download_ranges"] = download_range_func(None, [(range_start, end_for_range)])
-            if req.accurate_cut:
-                ydl_opts["force_keyframes_at_cuts"] = True
-            job.status = "downloading"
-            job.stage_label = "Downloading & trimming segment..."
-            job.percent = 12.0
+        # For trimmed VIDEO/RAW downloads, stream-trim directly via OUR _run_ffmpeg so we get
+        # REAL 0 -> 96% frame-by-frame progress, live speed (e.g. 2.4x), and ETA instead of being stuck at 12%!
+        trimmed_video_done = False
+        if is_trimmed and req.mode in {"video", "raw"} and ffmpeg_path and target_duration and target_duration > 0:
+            job.status = "fetching"
+            job.stage_label = "Preparing video segment..."
+            job.percent = 3.0
             _emit(job, force=True)
 
-        if req.mode == "video":
-            if fmt == "mp4":
-                ydl_opts["merge_output_format"] = "mp4"
-            elif fmt == "mkv":
-                ydl_opts["merge_output_format"] = "mkv"
-            elif fmt == "webm":
-                ydl_opts["merge_output_format"] = "webm"
-            else:
-                ydl_opts["merge_output_format"] = "mkv"
-        elif req.mode == "raw":
-            if "+" in selector:
-                ydl_opts["merge_output_format"] = "mkv"
+            try:
+                info_opts = _base_ydl_opts(effective_platform)
+                info_opts.update({"format": selector, "skip_download": True, "noplaylist": True})
+                with yt_dlp.YoutubeDL(info_opts) as ydl:
+                    meta_sel = ydl.extract_info(effective_url, download=False)
+                if meta_sel and "entries" in meta_sel and meta_sel["entries"]:
+                    meta_sel = next((e for e in meta_sel["entries"] if e), None)
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([effective_url])
-        except Exception as dl_exc:
-            if "cookiesfrombrowser" in ydl_opts and _is_cookie_lock_error(str(dl_exc)):
-                retry_opts = dict(ydl_opts)
-                retry_opts.pop("cookiesfrombrowser", None)
-                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                parts = (meta_sel.get("requested_formats") or [meta_sel]) if meta_sel else []
+                part_urls = [p.get("url") for p in parts if p and p.get("url")]
+                headers_str = ""
+                if parts and parts[0].get("http_headers"):
+                    hdrs = parts[0]["http_headers"]
+                    headers_str = "".join(f"{k}: {v}\r\n" for k, v in hdrs.items())
+
+                if part_urls and len(part_urls) in {1, 2}:
+                    out_ext = "mkv" if (req.mode == "raw" or fmt in {"gif", "avi", "mov"}) else fmt
+                    out_path = job_dir / f"output.{out_ext}"
+                    cmd = [ffmpeg_path, "-y"]
+                    for u in part_urls:
+                        if headers_str:
+                            cmd += ["-headers", headers_str]
+                        if start_sec is not None and start_sec > 0:
+                            cmd += ["-ss", f"{start_sec:.3f}"]
+                        if end_sec is not None:
+                            cmd += ["-to", f"{end_sec:.3f}"]
+                        cmd += ["-i", u]
+
+                    if len(part_urls) == 2:
+                        cmd += ["-map", "0:v:0", "-map", "1:a:0"]
+
+                    if req.accurate_cut and fmt not in {"webm"}:
+                        cmd += [
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                            "-c:a", "aac", "-b:a", "192k",
+                        ]
+                        if out_ext == "mp4":
+                            cmd += ["-movflags", "+faststart"]
+                    elif req.accurate_cut and fmt == "webm":
+                        cmd += [
+                            "-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-deadline", "realtime", "-cpu-used", "6",
+                            "-c:a", "libopus", "-b:a", "128k",
+                        ]
+                    else:
+                        cmd += ["-c", "copy"]
+                        if out_ext == "mp4":
+                            cmd += ["-movflags", "+faststart"]
+
+                    cmd.append(str(out_path))
+
+                    job.status = "downloading"
+                    job.stage_label = "Trimming & downloading clip..."
+                    job.percent = 4.0
+                    _emit(job, force=True)
+
+                    def _trim_cb(pct: float, spd: Optional[str] = None, eta_s: Optional[float] = None) -> None:
+                        job.status = "downloading"
+                        job.stage_label = "Trimming & downloading clip..."
+                        job.percent = min(94.0, max(4.0, pct * 0.94))
+                        job.speed = spd
+                        job.eta = _format_eta(eta_s) if eta_s is not None else None
+                        _emit(job)
+
+                    _run_ffmpeg(cmd, job.cancel_event, progress_cb=_trim_cb, duration=target_duration)
+                    if out_path.is_file() and out_path.stat().st_size > 0:
+                        trimmed_video_done = True
+            except Exception as trim_exc:
+                if job.cancel_event.is_set() or "CANCELLED" in str(trim_exc):
+                    raise
+                # Fall back cleanly to yt-dlp native download_ranges below if direct FFmpeg stream fails
+                trimmed_video_done = False
+
+        if not trimmed_video_done:
+            if is_trimmed and req.mode != "audio":
+                end_for_range = end_sec if end_sec is not None else float("inf")
+                ydl_opts["download_ranges"] = download_range_func(None, [(range_start, end_for_range)])
+                if req.accurate_cut:
+                    ydl_opts["force_keyframes_at_cuts"] = True
+                job.status = "processing"
+                job.stage_label = "Downloading & trimming segment..."
+                job.percent = 0.0
+                job.speed = None
+                job.eta = None
+                _emit(job, force=True)
+
+            if req.mode == "video":
+                if fmt == "mp4":
+                    ydl_opts["merge_output_format"] = "mp4"
+                elif fmt == "mkv":
+                    ydl_opts["merge_output_format"] = "mkv"
+                elif fmt == "webm":
+                    ydl_opts["merge_output_format"] = "webm"
+                else:
+                    ydl_opts["merge_output_format"] = "mkv"
+            elif req.mode == "raw":
+                if "+" in selector:
+                    ydl_opts["merge_output_format"] = "mkv"
+
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.download([effective_url])
-            else:
-                raise
+            except Exception as dl_exc:
+                if "cookiesfrombrowser" in ydl_opts and _is_cookie_lock_error(str(dl_exc)):
+                    retry_opts = dict(ydl_opts)
+                    retry_opts.pop("cookiesfrombrowser", None)
+                    with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                        ydl.download([effective_url])
+                else:
+                    raise
 
         if job.cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user.")
@@ -2656,6 +2772,11 @@ def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, star
 @app.get("/", response_class=HTMLResponse)
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(STATIC_DIR / "favicon.ico", media_type="image/x-icon")
 
 
 @app.get("/api/health")

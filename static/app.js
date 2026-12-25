@@ -1117,11 +1117,13 @@
     // - Zero RAM buffering overhead
     // - Supports HTTP Range (206) resume & parallel connections
     if (isMobileOrRemote() || !window.ReadableStream || !expectedTotal || expectedTotal > STREAM_BLOB_LIMIT_BYTES) {
-      badge.className = "status-badge";
-      badge.textContent = "Downloading";
-      stageEl.textContent = "Started in browser — check your Downloads notification";
-      fill.className = "progress-bar-fill indeterminate";
-      pctEl.textContent = "";
+      // Stop the animated bar cleanly instead of looping forever once handed off to the browser!
+      badge.className = "status-badge done";
+      badge.textContent = "Sent";
+      stageEl.textContent = "Download started in your browser — check your Downloads notification";
+      fill.className = "progress-bar-fill done";
+      fill.style.width = "100%";
+      pctEl.textContent = "100%";
       speedEl.textContent = "";
       etaEl.textContent = "";
       bytesEl.textContent = expectedTotal ? formatBytes(expectedTotal) : "";
@@ -1134,7 +1136,7 @@
     badge.className = "status-badge";
     badge.textContent = "Sending";
     stageEl.textContent = "Sending to your device…";
-    fill.className = "progress-bar-fill";
+    fill.className = "progress-bar-fill active";
     fill.style.width = "1%";
 
     try {
@@ -1187,10 +1189,15 @@
       bytesEl.textContent = `${formatBytes(received)}`;
       showToast(`Saved: ${filename}`);
     } catch {
-      // Fallback to native browser download if stream read fails
-      badge.className = "status-badge";
-      badge.textContent = "Transferring";
+      // Fallback to native browser download if stream read fails (stop bar animation cleanly)
+      badge.className = "status-badge done";
+      badge.textContent = "Sent";
+      fill.className = "progress-bar-fill done";
+      fill.style.width = "100%";
       stageEl.textContent = "Sent to browser — check your Downloads bar";
+      pctEl.textContent = "100%";
+      speedEl.textContent = "";
+      etaEl.textContent = "";
       triggerAutoDownload(url, filename);
     }
   }
@@ -1218,26 +1225,32 @@
     } else if (snap.status === "error") {
       badge.classList.add("error");
       badge.textContent = "Error";
-      fill.style.width = "0%";
+      fill.className = "progress-bar-fill error";
       $("cancelJobBtn").classList.add("hidden");
       const errEl = $("jobError");
       errEl.textContent = snap.error || "Download failed.";
       errEl.classList.remove("hidden");
     } else if (snap.status === "cancelled") {
       badge.textContent = "Cancelled";
-      fill.style.width = "0%";
+      fill.className = "progress-bar-fill error";
       $("cancelJobBtn").classList.add("hidden");
     } else {
       badge.textContent = snap.status;
-      if (snap.status === "processing" || snap.status === "fetching") fill.classList.add("indeterminate");
-      else fill.style.width = `${Math.max(2, snap.percent || 0)}%`;
+      if (snap.status === "fetching") {
+        fill.className = "progress-bar-fill indeterminate";
+      } else if (snap.status === "processing" && (!snap.percent || snap.percent < 1)) {
+        fill.className = "progress-bar-fill indeterminate";
+      } else {
+        fill.className = "progress-bar-fill active";
+        fill.style.width = `${Math.max(2, snap.percent || 0)}%`;
+      }
     }
 
     if (snap.status !== "done") $("jobStageLabel").textContent = snap.stage_label || snap.status;
     $("jobFilename").textContent = snap.filename
       ? `${snap.filename}${snap.file_size ? ` (${formatBytes(snap.file_size)})` : ""}`
       : (snap.title || "");
-    $("jobPercent").textContent = snap.percent ? `${Math.round(snap.percent)}%` : "";
+    $("jobPercent").textContent = (snap.status !== "fetching" && snap.percent > 0) ? `${Math.round(snap.percent)}%` : "";
     $("jobSpeed").textContent = snap.speed || "";
     $("jobEta").textContent = snap.eta ? `ETA ${snap.eta}` : "";
     $("jobBytes").textContent = snap.downloaded_bytes
@@ -1563,6 +1576,7 @@
       if (state.activeJobId) await fetch(`/api/jobs/${state.activeJobId}/cancel`, { method: "POST" });
     });
     $("refreshHistoryBtn").addEventListener("click", loadHistory);
+    $("pageRefreshBtn").addEventListener("click", () => { window.location.reload(); });
 
     // Cookies modal
     $("cookiesBtn").addEventListener("click", async () => {

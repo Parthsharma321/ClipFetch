@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="cfGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff5a4a"/>
+      <stop offset="55%" stop-color="#ff3b47"/>
+      <stop offset="100%" stop-color="#e11d58"/>
+    </linearGradient>
+    <linearGradient id="cfShine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="cfClip">
+      <rect x="2" y="2" width="60" height="60" rx="16" ry="16"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#cfClip)">
+    <rect x="2" y="2" width="60" height="60" fill="url(#cfGrad)"/>
+    <rect x="2" y="2" width="60" height="28" fill="url(#cfShine)"/>
+  </g>
+  <path d="M24 16.5 L45 27.5 C46.4 28.2 46.4 30.2 45 30.9 L24 41.9 C22.6 42.6 21 41.6 21 40.1 L21 18.3 C21 16.8 22.6 15.8 24 16.5 Z" fill="#ffffff"/>
+  <rect x="19" y="46.5" width="26" height="4.8" rx="2.4" fill="#ffffff" fill-opacity="0.96"/>
+</svg>
