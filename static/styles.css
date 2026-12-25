@@ -86,6 +86,15 @@ button, .chip, .tab, .photo-tile, input[type="range"] {
 
 .brand { display: flex; align-items: center; gap: 12px; }
 
+.brand-logo-img {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 6px 18px rgba(255, 59, 71, 0.32);
+}
+
 .brand-mark {
   width: 40px;
   height: 40px;
@@ -1189,12 +1198,45 @@ video.yt-player-mount {
 .progress-actions { display: flex; gap: 8px; }
 
 .progress-bar-track { height: 10px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; border: 1px solid var(--border); }
-.progress-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #ff4747, #ff7a45); transition: width 0.25s ease; }
-.progress-bar-fill.done { background: var(--ok); }
+.progress-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff4747, #ff7a45);
+  transition: width 0.25s ease;
+}
+.progress-bar-fill.active {
+  background-image: linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.18) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.18) 50%,
+    rgba(255, 255, 255, 0.18) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 28px 28px;
+  background-color: #ff4747;
+  animation: cf-stripes 0.8s linear infinite;
+}
+.progress-bar-fill.done {
+  background: var(--ok);
+  animation: none !important;
+  width: 100% !important;
+}
+.progress-bar-fill.error {
+  background: var(--danger);
+  animation: none !important;
+  width: 0% !important;
+}
 .progress-bar-fill.indeterminate {
   width: 35% !important;
   will-change: transform;
   animation: slide 1.2s ease-in-out infinite;
+}
+@keyframes cf-stripes {
+  0% { background-position: 0 0; }
+  100% { background-position: 28px 0; }
 }
 @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
 
