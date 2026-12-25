@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.ClipFetch" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/cf_accent</item>
+        <item name="colorPrimaryVariant">@color/cf_accent</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+        <item name="android:windowBackground">@color/cf_bg</item>
+        <item name="android:statusBarColor">@color/cf_bg</item>
+        <item name="android:navigationBarColor">@color/cf_bg</item>
+    </style>
+</resources>
