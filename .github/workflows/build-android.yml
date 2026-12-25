@@ -1,0 +1,52 @@
+name: Build ClipFetch Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build optimized Release APK (R8 + Resource Shrinking)
+        working-directory: android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Copy & rename APK
+        run: |
+          mkdir -p apk_out
+          cp android/app/build/outputs/apk/release/app-release.apk apk_out/ClipFetch-Android-v1.0.0.apk
+          cp LICENSE apk_out/
+          ls -lh apk_out/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipFetch-Android-APK
+          path: apk_out/
+
+      - name: Attach APK to GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apk_out/ClipFetch-Android-v1.0.0.apk

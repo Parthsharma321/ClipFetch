@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">ClipFetch</string>
+    <string name="developer_name">Parth Sharma</string>
+    <string name="default_server_url">http://parth.tail46ade3.ts.net:8000</string>
+</resources>
