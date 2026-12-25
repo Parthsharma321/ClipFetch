@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
 </head>
 <body>
   <div class="app-shell">
@@ -141,6 +141,24 @@
             </button>
             <span class="platform-badge hidden" id="platformBadge">YouTube</span>
             <span class="duration-badge" id="videoDurationBadge">0:00</span>
+
+            <!-- Photo Carousel & Fullscreen Controls (shown only in photo mode) -->
+            <button type="button" class="photo-fs-btn hidden" id="photoFsBtn" title="View fullscreen" aria-label="View fullscreen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 3 21 3 21 9"></polyline>
+                <polyline points="9 21 3 21 3 15"></polyline>
+                <line x1="21" y1="3" x2="14" y2="10"></line>
+                <line x1="3" y1="21" x2="10" y2="14"></line>
+              </svg>
+            </button>
+            <button type="button" class="carousel-nav prev hidden" id="photoPrevBtn" title="Previous photo" aria-label="Previous photo">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+            </button>
+            <button type="button" class="carousel-nav next hidden" id="photoNextBtn" title="Next photo" aria-label="Next photo">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            </button>
+            <span class="photo-counter hidden mono" id="photoCounter">1 / 1</span>
+            <div class="photo-dots hidden" id="photoDots"></div>
           </div>
 
           <div class="meta-body">
@@ -486,7 +504,33 @@
     </div>
   </div>
 
+  <!-- Fullscreen Photo Lightbox -->
+  <div class="lightbox hidden" id="photoLightbox" role="dialog" aria-modal="true" aria-label="Fullscreen photo viewer">
+    <div class="lb-topbar">
+      <div class="lb-meta mono">
+        <span id="lbCounter">1 / 1</span>
+        <span id="lbDetails"></span>
+      </div>
+      <div class="lb-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="lbToggleSelectBtn">Selected ✓</button>
+        <button type="button" class="icon-btn lb-close" id="lbCloseBtn" title="Close (Esc)" aria-label="Close fullscreen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+    </div>
+    <div class="lb-stage" id="lbStage">
+      <button type="button" class="carousel-nav prev lb-nav hidden" id="lbPrevBtn" aria-label="Previous photo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+      <img id="lbImage" src="" alt="Fullscreen preview" />
+      <button type="button" class="carousel-nav next lb-nav hidden" id="lbNextBtn" aria-label="Next photo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+      </button>
+    </div>
+    <div class="lb-dots hidden" id="lbDots"></div>
+  </div>
+
   <div class="toast hidden" id="toast"></div>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>

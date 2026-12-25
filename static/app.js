@@ -17,6 +17,8 @@
     photoFormat: "original",
     photoQuality: 92,
     selectedPhotos: new Set(),
+    activePhotoIdx: 0,
+    lightboxOpen: false,
     rawFilter: "all",
     rawFormatId: "",
     duration: 0,
@@ -288,11 +290,13 @@
 
     const isPhotoOnly = data.media_type === "photo" || (data.has_photos && !data.has_videos);
     $("mediaFrame").classList.toggle("photo-mode", isPhotoOnly);
+    state.activePhotoIdx = 0;
 
     const thumb = $("videoThumb");
     thumb.src = data.thumbnail || "";
     thumb.classList.remove("hidden");
     thumb.classList.toggle("contain", isPhotoOnly || data.platform === "spotify");
+    updatePhotoPreviewControls();
 
     // Platform badge
     const pBadge = $("platformBadge");
@@ -392,6 +396,127 @@
     return state.video.items.filter((it) => it.type === "photo" && it.url);
   }
 
+  function showPhotoAt(index) {
+    const photos = getPhotoItems();
+    if (!photos.length) return;
+    const len = photos.length;
+    state.activePhotoIdx = ((index % len) + len) % len;
+    const current = photos[state.activePhotoIdx];
+    const src = current.thumbnail || current.url;
+
+    if ($("mediaFrame").classList.contains("photo-mode")) {
+      $("videoThumb").src = src;
+    }
+
+    // Highlight currently viewed tile in the grid
+    document.querySelectorAll("#photoGrid .photo-tile").forEach((t, i) => {
+      t.classList.toggle("viewing", i === state.activePhotoIdx);
+    });
+
+    updatePhotoPreviewControls();
+    if (state.lightboxOpen) updateLightboxView();
+  }
+
+  function updatePhotoPreviewControls() {
+    const photos = getPhotoItems();
+    const isPhotoMode = $("mediaFrame").classList.contains("photo-mode") && photos.length > 0;
+    const isMulti = isPhotoMode && photos.length > 1;
+
+    $("photoFsBtn").classList.toggle("hidden", !isPhotoMode);
+    $("photoPrevBtn").classList.toggle("hidden", !isMulti);
+    $("photoNextBtn").classList.toggle("hidden", !isMulti);
+    $("photoCounter").classList.toggle("hidden", !isMulti);
+    $("photoDots").classList.toggle("hidden", !isMulti);
+
+    if (isPhotoMode && photos.length > 0) {
+      $("videoDurationBadge").classList.toggle("hidden", isMulti);
+      $("photoCounter").textContent = `${state.activePhotoIdx + 1} / ${photos.length}`;
+      const dots = $("photoDots");
+      dots.innerHTML = "";
+      if (isMulti) {
+        photos.forEach((_, idx) => {
+          const d = document.createElement("button");
+          d.type = "button";
+          d.className = "photo-dot" + (idx === state.activePhotoIdx ? " active" : "");
+          d.setAttribute("aria-label", `Go to photo ${idx + 1}`);
+          d.addEventListener("click", (e) => { e.stopPropagation(); showPhotoAt(idx); });
+          dots.appendChild(d);
+        });
+      }
+    }
+  }
+
+  function updateLightboxView() {
+    const photos = getPhotoItems();
+    if (!photos.length) return;
+    const p = photos[state.activePhotoIdx] || photos[0];
+    const lbImg = $("lbImage");
+    // Use thumbnail proxy first (fast, reliable CDN headers) with fallback to full URL
+    lbImg.src = p.thumbnail || p.url;
+    lbImg.onerror = () => { if (lbImg.src !== p.url) lbImg.src = p.url; };
+
+    $("lbCounter").textContent = `${state.activePhotoIdx + 1} / ${photos.length}`;
+    const details = [];
+    if (p.width && p.height) details.push(`${p.width}×${p.height}`);
+    if (p.filesize) details.push(formatBytes(p.filesize));
+    $("lbDetails").textContent = details.join(" · ");
+
+    const sel = state.selectedPhotos.has(state.activePhotoIdx);
+    const selBtn = $("lbToggleSelectBtn");
+    selBtn.textContent = sel ? "Selected ✓" : "Select";
+    selBtn.className = sel ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+
+    const isMulti = photos.length > 1;
+    $("lbPrevBtn").classList.toggle("hidden", !isMulti);
+    $("lbNextBtn").classList.toggle("hidden", !isMulti);
+    const lbDots = $("lbDots");
+    lbDots.classList.toggle("hidden", !isMulti);
+    lbDots.innerHTML = "";
+    if (isMulti) {
+      photos.forEach((_, idx) => {
+        const d = document.createElement("button");
+        d.type = "button";
+        d.className = "photo-dot" + (idx === state.activePhotoIdx ? " active" : "");
+        d.addEventListener("click", () => showPhotoAt(idx));
+        lbDots.appendChild(d);
+      });
+    }
+  }
+
+  function openPhotoLightbox() {
+    if (!getPhotoItems().length) return;
+    state.lightboxOpen = true;
+    $("photoLightbox").classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    updateLightboxView();
+  }
+
+  function closePhotoLightbox() {
+    state.lightboxOpen = false;
+    $("photoLightbox").classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  function bindSwipe(el, onPrev, onNext) {
+    let startX = 0;
+    let startY = 0;
+    el.addEventListener("touchstart", (e) => {
+      if (e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+    }, { passive: true });
+    el.addEventListener("touchend", (e) => {
+      if (!startX || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      startX = 0;
+      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (dx < 0) onNext();
+        else onPrev();
+      }
+    }, { passive: true });
+  }
+
   function renderPhotoGrid() {
     const photos = getPhotoItems();
     const grid = $("photoGrid");
@@ -401,11 +526,12 @@
 
     // Default: select all photos when loaded
     state.selectedPhotos = new Set(photos.map((_, idx) => idx));
+    state.activePhotoIdx = 0;
     $("selectedPhotoCount").textContent = String(state.selectedPhotos.size);
 
     photos.forEach((p, idx) => {
       const tile = document.createElement("div");
-      tile.className = "photo-tile" + (state.selectedPhotos.has(idx) ? " selected" : "");
+      tile.className = "photo-tile" + (state.selectedPhotos.has(idx) ? " selected" : "") + (idx === 0 ? " viewing" : "");
       const dim = p.width && p.height ? `${p.width}×${p.height}` : (p.ext || "img").toUpperCase();
       tile.innerHTML = `
         <img src="${p.thumbnail || p.url}" alt="Photo ${idx + 1}" loading="lazy" />
@@ -422,15 +548,13 @@
           tile.classList.add("selected");
           tile.querySelector(".photo-check").textContent = "✓";
         }
-        // Mirror clicked photo into the main preview frame at its real aspect ratio
-        if ($("mediaFrame").classList.contains("photo-mode") && (p.thumbnail || p.url)) {
-          $("videoThumb").src = p.thumbnail || p.url;
-        }
+        showPhotoAt(idx);
         $("selectedPhotoCount").textContent = String(state.selectedPhotos.size);
         updateSummary();
       });
       grid.appendChild(tile);
     });
+    updatePhotoPreviewControls();
   }
 
   function renderQualityChips(qualities) {
@@ -1379,6 +1503,49 @@
       });
       $("selectedPhotoCount").textContent = "0";
       updateSummary();
+    });
+
+    // Photo carousel & fullscreen lightbox controls
+    $("photoFsBtn").addEventListener("click", (e) => { e.stopPropagation(); openPhotoLightbox(); });
+    $("videoThumb").addEventListener("click", () => {
+      if ($("mediaFrame").classList.contains("photo-mode")) openPhotoLightbox();
+    });
+    $("photoPrevBtn").addEventListener("click", (e) => { e.stopPropagation(); showPhotoAt(state.activePhotoIdx - 1); });
+    $("photoNextBtn").addEventListener("click", (e) => { e.stopPropagation(); showPhotoAt(state.activePhotoIdx + 1); });
+    $("lbPrevBtn").addEventListener("click", (e) => { e.stopPropagation(); showPhotoAt(state.activePhotoIdx - 1); });
+    $("lbNextBtn").addEventListener("click", (e) => { e.stopPropagation(); showPhotoAt(state.activePhotoIdx + 1); });
+    $("lbCloseBtn").addEventListener("click", closePhotoLightbox);
+    $("photoLightbox").addEventListener("click", (e) => {
+      if (e.target === $("photoLightbox") || e.target === $("lbStage")) closePhotoLightbox();
+    });
+    $("lbToggleSelectBtn").addEventListener("click", () => {
+      const idx = state.activePhotoIdx;
+      const tiles = document.querySelectorAll("#photoGrid .photo-tile");
+      const tile = tiles[idx];
+      if (state.selectedPhotos.has(idx)) {
+        state.selectedPhotos.delete(idx);
+        if (tile) { tile.classList.remove("selected"); tile.querySelector(".photo-check").textContent = ""; }
+      } else {
+        state.selectedPhotos.add(idx);
+        if (tile) { tile.classList.add("selected"); tile.querySelector(".photo-check").textContent = "✓"; }
+      }
+      $("selectedPhotoCount").textContent = String(state.selectedPhotos.size);
+      updateSummary();
+      updateLightboxView();
+    });
+
+    // Touch swipe on preview card & fullscreen lightbox
+    bindSwipe($("mediaFrame"), () => showPhotoAt(state.activePhotoIdx - 1), () => showPhotoAt(state.activePhotoIdx + 1));
+    bindSwipe($("lbStage"), () => showPhotoAt(state.activePhotoIdx - 1), () => showPhotoAt(state.activePhotoIdx + 1));
+
+    // Keyboard navigation (ArrowLeft / ArrowRight / Escape)
+    document.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      const photos = getPhotoItems();
+      if (!photos.length) return;
+      if (e.key === "Escape" && state.lightboxOpen) closePhotoLightbox();
+      else if (e.key === "ArrowLeft" && (state.lightboxOpen || state.mode === "photo")) showPhotoAt(state.activePhotoIdx - 1);
+      else if (e.key === "ArrowRight" && (state.lightboxOpen || state.mode === "photo")) showPhotoAt(state.activePhotoIdx + 1);
     });
 
     // Raw format filters
