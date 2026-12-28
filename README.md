@@ -36,8 +36,6 @@ Precompiled builds are organized into separate folders directly in `main`:
 | **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v3.6.5-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v3.6.5-app-armeabi-v7a-release.apk) | `53.1 MB` | For older 32-bit Android devices |
 | **Windows PC (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.0 MB` | Standalone windowed GUI executable *(zero console popups)* |
 
-> **Universal APK Note:** The combined `ClipFetch-v3.6.5-app-universal-release.apk` (`198.1 MB`) exceeds GitHub's `100 MB` per-file repository limit, so it is excluded from `main`. Both architecture APKs above are included in [`builds/android/`](./builds/android/), and the universal APK can be uploaded via **GitHub Releases** whenever built locally. See [`builds/android/README.md`](./builds/android/README.md) and [`builds/pc/README.md`](./builds/pc/README.md) for SHA-256 checksums.
-
 ---
 
 ## 🌐 Supported Platforms & Formats
