@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 import zipfile
+from collections import deque
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -34,7 +35,10 @@ if getattr(sys, "frozen", False):
 else:
     RESOURCE_DIR = Path(__file__).resolve().parent
     EXE_DIR = RESOURCE_DIR
-    DATA_DIR = RESOURCE_DIR
+    if RESOURCE_DIR.name == "web" and (RESOURCE_DIR.parent / "README.md").exists():
+        DATA_DIR = RESOURCE_DIR.parent
+    else:
+        DATA_DIR = RESOURCE_DIR
 
 BASE_DIR = RESOURCE_DIR
 STATIC_DIR = RESOURCE_DIR / "static"
@@ -566,6 +570,105 @@ def _proxy_media(url: Optional[str]) -> Optional[str]:
     return url
 
 
+def _build_preview_qualities(formats_raw: list[dict[str, Any]], info: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build deduplicated quality options (with audio!) for the in-player preview selector on ALL platforms."""
+    def _is_dash_video_only(f: dict[str, Any]) -> bool:
+        fid = str(f.get("format_id") or "").lower()
+        note = str(f.get("format_note") or "").lower()
+        return ("dash" in fid and "v" in fid) or "video only" in note
+
+    def _quality_label(w: int, h: int) -> str:
+        if w > 0 and h > 0:
+            short = min(w, h)
+        else:
+            short = max(w, h)
+        for tier in (2160, 1440, 1080, 720, 540, 480, 360, 240, 144):
+            if short >= tier - 40:
+                return "4K" if tier == 2160 else f"{tier}p"
+        return f"{short}p" if short > 0 else "Auto"
+
+    options: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+
+    # 1. Muxed video+audio streams (MP4 preferred, then WebM/MOV)
+    muxed = [
+        f for f in formats_raw
+        if f.get("url")
+        and (f.get("protocol") or "").lower() in {"", "https", "http"}
+        and "m3u8" not in (f.get("protocol") or "").lower()
+        and (f.get("ext") or "").lower() in {"mp4", "webm", "mov", "m4v"}
+        and f.get("vcodec") not in (None, "none")
+        and f.get("acodec") not in (None, "none")
+        and not _is_dash_video_only(f)
+    ]
+
+    # 2. Adaptive H.264 MP4 + best M4A audio (gives 1080p/720p/480p preview selector on YouTube & IG DASH!)
+    adap_audio_pool = [
+        f for f in formats_raw
+        if f.get("url")
+        and "m3u8" not in (f.get("protocol") or "").lower()
+        and f.get("vcodec") in (None, "none")
+        and (f.get("ext") or "").lower() == "m4a"
+        and f.get("acodec") not in (None, "none")
+    ]
+    def _audio_rank(a: dict[str, Any]) -> tuple[int, float]:
+        note = str(a.get("format_note") or "").lower()
+        orig = 2 if ("original" in note or "default" in note) else (-1 if "dubbed" in note else 0)
+        return (orig, float(a.get("tbr") or 0))
+    best_adap_audio = max(adap_audio_pool, key=_audio_rank) if adap_audio_pool else None
+
+    adap_videos = []
+    if best_adap_audio:
+        adap_videos = [
+            f for f in formats_raw
+            if f.get("url")
+            and "m3u8" not in (f.get("protocol") or "").lower()
+            and (f.get("ext") or "").lower() == "mp4"
+            and str(f.get("vcodec") or "").lower().startswith("avc")
+            and f.get("acodec") in (None, "none")
+            and (f.get("height") or 0) <= 1080
+        ]
+
+    combined: list[tuple[dict[str, Any], Optional[str]]] = (
+        [(f, None) for f in muxed]
+        + [(f, best_adap_audio["url"]) for f in adap_videos]
+    )
+    combined.sort(
+        key=lambda item: (
+            min(item[0].get("width") or 0, item[0].get("height") or 0) if (item[0].get("width") and item[0].get("height")) else (item[0].get("height") or 0),
+            1 if item[1] is None else 0,  # Prefer native muxed over split at same resolution
+            1 if (item[0].get("ext") or "").lower() == "mp4" else 0,
+            float(item[0].get("tbr") or 0),
+        ),
+        reverse=True,
+    )
+
+    for vf, a_url in combined:
+        w = int(vf.get("width") or 0)
+        h = int(vf.get("height") or 0)
+        lbl = _quality_label(w, h)
+        if lbl in seen_labels:
+            continue
+        seen_labels.add(lbl)
+        options.append(
+            {
+                "label": lbl,
+                "url": _proxy_media(vf["url"]),
+                "audio_url": _proxy_media(a_url) if a_url else None,
+                "width": w,
+                "height": h,
+                "muxed": a_url is None,
+            }
+        )
+
+    if not options:
+        fallback = _pick_preview_video_url(formats_raw, info)
+        if fallback:
+            options.append({"label": "Auto", "url": fallback, "audio_url": None, "width": 0, "height": 0, "muxed": True})
+
+    return options
+
+
 def _head_content_length(url: str, referer: str = "") -> Optional[int]:
     if not url or not url.startswith(("http://", "https://")):
         return None
@@ -573,11 +676,30 @@ def _head_content_length(url: str, referer: str = "") -> Optional[int]:
     if referer:
         headers["Referer"] = referer
     try:
-        r = requests.head(url, headers=headers, timeout=3, allow_redirects=True)
+        r = requests.head(url, headers=headers, timeout=4, allow_redirects=True)
         cl = r.headers.get("Content-Length")
         if cl and cl.isdigit():
             val = int(cl)
-            return val if val > 0 else None
+            if val > 0:
+                return val
+    except Exception:
+        pass
+    # Fallback: 1-byte Range GET returns exact total bytes in Content-Range on CDNs that block HEAD!
+    try:
+        rh = dict(headers)
+        rh["Range"] = "bytes=0-0"
+        with requests.get(url, headers=rh, timeout=5, allow_redirects=True, stream=True) as r2:
+            cr = r2.headers.get("Content-Range") or ""
+            m = re.search(r"/(\d+)$", cr.strip())
+            if m:
+                val = int(m.group(1))
+                if val > 0:
+                    return val
+            cl2 = r2.headers.get("Content-Length")
+            if r2.status_code == 200 and cl2 and cl2.isdigit():
+                val = int(cl2)
+                if val > 0:
+                    return val
     except Exception:
         pass
     return None
@@ -629,23 +751,46 @@ def _enrich_sizes_and_duration(
     # Map format_id -> direct URL
     url_map = {str(f.get("format_id")): f.get("url") for f in formats_raw if f.get("format_id") and f.get("url")}
 
-    # Fill missing filesizes via quick parallel HEAD requests ONLY for non-YouTube platforms
-    # (YouTube already includes filesize or tbr+duration, and HEAD on googlevideo URLs can stall.)
+    # Fill exact byte sizes via parallel HEAD/Range requests on ALL non-YouTube HTTPS streams
+    # (even when yt-dlp supplied a rough approximate bitrate estimate — fixes IG/FB/X size mismatch!)
     if platform != "youtube":
         from concurrent.futures import ThreadPoolExecutor
 
-        missing = [rf for rf in raw_formats if not rf.get("filesize") and not rf.get("tbr") and rf.get("format_id") in url_map][:4]
+        proto_map = {str(f.get("format_id")): (f.get("protocol") or "").lower() for f in formats_raw if f.get("format_id")}
+        to_probe = [
+            rf for rf in raw_formats
+            if not rf.get("exact_size")
+            and rf.get("format_id") in url_map
+            and "m3u8" not in proto_map.get(rf["format_id"], "")
+            and "dash" not in proto_map.get(rf["format_id"], "")
+            and str(url_map[rf["format_id"]]).startswith(("http://", "https://"))
+        ]
+        to_probe.sort(
+            key=lambda x: (
+                2 if x.get("kind") == "video+audio" else (1 if x.get("kind") == "video" else 0),
+                int(x.get("height") or 0),
+                float(x.get("tbr") or 0),
+            ),
+            reverse=True,
+        )
+        missing = to_probe[:16]
         if missing:
             def _fetch_one(rf: dict[str, Any]) -> tuple[str, Optional[int]]:
                 return rf["format_id"], _head_content_length(url_map[rf["format_id"]], referer)
 
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=6) as pool:
                 for fid, size in pool.map(_fetch_one, missing):
-                    if size:
+                    if size and size > 0:
                         for rf in raw_formats:
                             if rf["format_id"] == fid:
                                 rf["filesize"] = size
                                 rf["exact_size"] = True
+                                break
+                        # ALSO mirror exact probed size back into formats_raw so yt-dlp selectors & resolved_sizes use it!
+                        for f_raw in formats_raw:
+                            if str(f_raw.get("format_id")) == fid:
+                                f_raw["filesize"] = size
+                                f_raw["filesize_approx"] = size
                                 break
 
     # If duration missing on non-YouTube video, probe first direct mp4/video URL via ffprobe
@@ -680,6 +825,7 @@ def _compute_resolved_sizes(
     available_qualities: list[int],
     duration: Optional[float],
     platform: str,
+    raw_formats: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, dict[str, Any]]:
     """Run yt-dlp's own format selector for every preset so displayed sizes match actual downloads."""
     resolved: dict[str, dict[str, Any]] = {}
@@ -687,6 +833,12 @@ def _compute_resolved_sizes(
         return resolved
 
     proto_map = {str(f.get("format_id")): (f.get("protocol") or "").lower() for f in formats_raw if f.get("format_id")}
+    # Prefer HEAD/Range-probed exact sizes from raw_formats over stale yt-dlp estimates!
+    probed_map: dict[str, tuple[int, bool]] = {
+        str(rf["format_id"]): (int(rf["filesize"]), bool(rf.get("exact_size")))
+        for rf in (raw_formats or [])
+        if rf.get("format_id") and rf.get("filesize") and rf["filesize"] > 0
+    }
 
     def _entry_for_selector(selector: str, reencoded: bool = False) -> Optional[dict[str, Any]]:
         try:
@@ -702,6 +854,12 @@ def _compute_resolved_sizes(
                 fid = str(p.get("format_id") or "")
                 if fid:
                     fids.append(fid)
+                if fid in probed_map:
+                    p_sz, p_ex = probed_map[fid]
+                    total += p_sz
+                    if not p_ex:
+                        all_exact = False
+                    continue
                 exact_sz = p.get("filesize")
                 approx_sz = p.get("filesize_approx")
                 if exact_sz and exact_sz > 0:
@@ -1119,6 +1277,58 @@ _SPOTIFY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _SPOTIFY_CACHE_TTL = 1800.0  # 30 minutes
 
 
+APPS_LOGS_LOCK = threading.Lock()
+APP_LOGS: deque[str] = deque(maxlen=300)
+
+
+def _append_log(tag: str, message: str) -> None:
+    ts = time.strftime("%H:%M:%S")
+    line = f"[{ts}] [{tag}] {str(message).strip()[:300]}"
+    with APPS_LOGS_LOCK:
+        APP_LOGS.append(line)
+
+
+_append_log("App", "ClipFetch PC engine initialized (Parth Sharma · MIT License)")
+
+
+def _norm_tokens(text: str) -> list[str]:
+    cleaned = re.sub(r"\([^)]*(?:feat|ft|with|official|audio|video|lyric|hd|4k|hq|mv|remaster)[^)]*\)", " ", (text or "").lower())
+    cleaned = re.sub(r"\[[^\]]*(?:feat|ft|with|official|audio|video|lyric|hd|4k|hq|mv|remaster)[^\]]*\]", " ", cleaned)
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", cleaned)
+    stop = {"the", "and", "of", "a", "an", "to", "in", "for", "on", "at", "by", "with", "feat", "ft", "official", "audio", "video", "lyrics", "lyric", "mv", "hd"}
+    return [t for t in cleaned.split() if len(t) >= 2 and t not in stop]
+
+
+def _parse_chapters_from_description(description: str, total_dur: Optional[float]) -> list[dict[str, Any]]:
+    if not description:
+        return []
+    line_re = re.compile(r"^\s*(?:[-•*]\s*)?(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\s*(?:[-–—•:|]\s*|\s+)(.{2,90}?)\s*$")
+    raw: list[tuple[float, str]] = []
+    for line in description.splitlines():
+        m = line_re.match(line)
+        if not m:
+            continue
+        hh = int(m.group(1) or 0)
+        mm = int(m.group(2))
+        ss = int(m.group(3))
+        sec = float(hh * 3600 + mm * 60 + ss)
+        title = m.group(4).strip().rstrip("-–—|:").strip()
+        if not title:
+            continue
+        if total_dur and sec >= total_dur:
+            continue
+        if not raw or sec > raw[-1][0]:
+            raw.append((sec, title))
+    if len(raw) < 2:
+        return []
+    out: list[dict[str, Any]] = []
+    for i, (start, title) in enumerate(raw):
+        end = raw[i + 1][0] if i + 1 < len(raw) else (total_dur if total_dur and total_dur > start else start + 60.0)
+        if end > start:
+            out.append({"title": title, "start_time": start, "end_time": end})
+    return out
+
+
 def _fetch_spotify_track(url: str) -> dict[str, Any]:
     import yt_dlp
 
@@ -1175,7 +1385,7 @@ def _fetch_spotify_track(url: str) -> dict[str, Any]:
     except Exception:
         pass
 
-    # 2. Fallback to Spotify oEmbed if needed
+    # 2. Fallback to Spotify oEmbed if needed (also extracts title cleanly)
     if not title or not cover_url:
         try:
             oe = requests.get("https://open.spotify.com/oembed", params={"url": canonical_url}, timeout=8).json()
@@ -1187,60 +1397,170 @@ def _fetch_spotify_track(url: str) -> dict[str, Any]:
     if not title:
         raise HTTPException(status_code=422, detail="Could not load metadata for that Spotify track.")
 
-    query = f"{artist} - {title} audio" if artist else f"{title} audio"
+    primary_artist = re.split(r"[,&/]|feat\.?|ft\.?", artist, flags=re.I)[0].strip() if artist else ""
+    sp_title_clean = re.sub(r"\s*[\(\[](?:feat|ft|with)[^\)\]]*[\)\]]", "", title, flags=re.I).strip()
+    sp_title_tokens = _norm_tokens(sp_title_clean)
+    sp_artist_tokens = _norm_tokens(primary_artist)
+    sp_title_low = re.sub(r"[^a-z0-9\s]", " ", sp_title_clean.lower()).strip()
+    sp_title_low = re.sub(r"\s+", " ", sp_title_low)
+    orig_low = title.lower()
+
     matched_url: Optional[str] = None
+    matched_title: str = ""
+    matched_channel: str = ""
     matched_duration: Optional[float] = duration
 
-    # Ultra-fast flat YouTube search (no JS runtime boot needed for search!)
+    # Strict relevance + duration scoring so ClipFetch NEVER downloads the wrong song!
+    def _score(e: dict[str, Any]) -> tuple[float, float]:
+        cand_title_raw = str(e.get("title") or "")
+        cand_ch_raw = str(e.get("uploader") or e.get("channel") or "")
+        t_low = cand_title_raw.lower()
+        ch_low = cand_ch_raw.lower()
+        t_norm = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", t_low)).strip()
+        cand_tokens = set(_norm_tokens(cand_title_raw))
+        cand_all_tokens = cand_tokens | set(_norm_tokens(cand_ch_raw))
+        e_dur = float(e["duration"]) if e.get("duration") else None
+
+        score = 0.0
+
+        # 1. Exact title token overlap (CRITICAL — stops wrong song with similar duration!)
+        if sp_title_tokens:
+            hits = sum(1 for tok in sp_title_tokens if tok in cand_tokens)
+            ratio = hits / len(sp_title_tokens)
+            score += ratio * 10.0
+            if ratio == 1.0:
+                score += 3.0
+            elif ratio < 0.5:
+                score -= 14.0
+        if sp_title_low and len(sp_title_low) >= 3 and sp_title_low in t_norm:
+            score += 4.5
+
+        # 2. Artist verification (must match title OR channel!)
+        if sp_artist_tokens:
+            a_hits = sum(1 for tok in sp_artist_tokens if tok in cand_all_tokens)
+            if a_hits == len(sp_artist_tokens):
+                score += 6.0
+            elif a_hits > 0:
+                score += 2.5
+            else:
+                score -= 8.0
+
+        # 3. Official source bonus
+        if ch_low.endswith(" - topic") or ch_low == "topic" or "topic" in ch_low:
+            score += 3.5
+        if "vevo" in ch_low or (primary_artist and primary_artist.lower() in ch_low):
+            score += 2.5
+        if "official audio" in t_low:
+            score += 2.5
+        elif "lyrics" in t_low or "lyric video" in t_low:
+            score += 1.0
+
+        # 4. Wrong-version / non-song penalties (unless Spotify title itself asks for it!)
+        bad_terms = ("remix", "cover", "karaoke", "instrumental", "sped up", "slowed", "reverb", "8d", "mashup", "nightcore", "loop", "1 hour", "reaction", "tutorial", "piano", "guitar", "lofi", "parody", "edit", "status", "shorts")
+        live_terms = ("live", "concert", "acoustic", "unplugged", "festival")
+        for bad in bad_terms:
+            if bad in t_low and bad not in orig_low:
+                score -= 8.0
+        for lv in live_terms:
+            if lv in t_low and lv not in orig_low:
+                score -= 6.0
+
+        # 5. Duration accuracy
+        dur_diff = abs(e_dur - duration) if (e_dur and duration) else 20.0
+        if e_dur and duration:
+            if dur_diff <= 4:
+                score += 5.0
+            elif dur_diff <= 10:
+                score += 3.0
+            elif dur_diff <= 25:
+                score += 1.0
+            elif dur_diff > 120:
+                score -= 12.0
+            elif dur_diff > 45:
+                score -= 5.0
+
+        return (score, -dur_diff)
+
     search_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "extract_flat": "in_playlist",
         "skip_download": True,
         "noplaylist": True,
-        "socket_timeout": 8,
+        "socket_timeout": 10,
         "http_headers": {"User-Agent": BROWSER_UA},
     }
+    queries = []
+    if primary_artist:
+        queries.append(f'{primary_artist} "{sp_title_clean}" official audio')
+        queries.append(f"{artist} - {title} audio")
+        queries.append(f"{primary_artist} {sp_title_clean} lyrics")
+    else:
+        queries.append(f'"{sp_title_clean}" official audio')
+        queries.append(f"{sp_title_clean} song")
+
+    best_entry: Optional[dict[str, Any]] = None
+    best_score = -999.0
     try:
         with yt_dlp.YoutubeDL(search_opts) as ydl:
-            res = ydl.extract_info(f"ytsearch3:{query}", download=False)
-        entries = [e for e in (res.get("entries") or []) if e and e.get("id")]
-        if entries:
-            def _score(e: dict[str, Any]) -> tuple[int, float]:
-                t_low = (e.get("title") or "").lower()
-                ch_low = (e.get("uploader") or e.get("channel") or "").lower()
-                e_dur = float(e["duration"]) if e.get("duration") else None
-                bonus = 0
-                if "topic" in ch_low:
-                    bonus += 3
-                if "official audio" in t_low:
-                    bonus += 2
-                if "lyrics" in t_low:
-                    bonus += 1
-                if any(bad in t_low for bad in ("live", "concert", "remix", "cover", "sped up", "slowed", "karaoke", "reaction")):
-                    if not any(ok in title.lower() for ok in ("live", "remix", "acoustic", "cover")):
-                        bonus -= 4
-                dur_diff = abs(e_dur - duration) if (e_dur and duration) else 15.0
-                if dur_diff <= 8:
-                    bonus += 3
-                elif dur_diff <= 20:
-                    bonus += 1
-                elif dur_diff > 60:
-                    bonus -= 3
-                return (bonus, -dur_diff)
-
-            best = max(entries, key=_score)
-            matched_url = f"https://www.youtube.com/watch?v={best['id']}"
-            if not matched_duration and best.get("duration"):
-                matched_duration = float(best["duration"])
+            for q in queries:
+                try:
+                    res = ydl.extract_info(f"ytsearch8:{q}", download=False)
+                except Exception:
+                    continue
+                entries = [
+                    e for e in (res.get("entries") or [])
+                    if e and e.get("id") and len(str(e.get("id"))) == 11
+                ]
+                if not entries:
+                    continue
+                cand = max(entries, key=_score)
+                sc = _score(cand)[0]
+                if sc > best_score:
+                    best_score = sc
+                    best_entry = cand
+                # High-confidence exact match — stop searching immediately!
+                if best_score >= 16.0:
+                    break
     except Exception:
         pass
+
+    if best_entry and best_entry.get("id"):
+        matched_url = f"https://www.youtube.com/watch?v={best_entry['id']}"
+        matched_title = str(best_entry.get("title") or "").strip()
+        matched_channel = str(best_entry.get("uploader") or best_entry.get("channel") or "").strip()
+        if not matched_duration and best_entry.get("duration"):
+            matched_duration = float(best_entry["duration"])
+        _append_log("Spotify", f"Matched '{artist} - {title}' -> '{matched_title}' ({matched_channel}, score={best_score:.1f})")
 
     if not matched_url:
         raise HTTPException(
             status_code=422,
             detail=f"Could not find a matching audio stream for '{artist} - {title}'.",
         )
+
+    # Probe matched YouTube audio stream so Spotify M4A/OPUS source sizes are exact too
+    sp_formats: list[dict[str, Any]] = []
+    sp_resolved: dict[str, dict[str, Any]] = {}
+    try:
+        audio_info_opts = _base_ydl_opts("youtube")
+        audio_info_opts["socket_timeout"] = 8
+        with yt_dlp.YoutubeDL(audio_info_opts) as ydl_sp:
+            sp_yt_info = ydl_sp.extract_info(matched_url, download=False)
+            if sp_yt_info and sp_yt_info.get("formats"):
+                _, all_rf = _build_formats_list(sp_yt_info["formats"])
+                sp_dur, all_rf = _enrich_sizes_and_duration(
+                    sp_yt_info["formats"], all_rf, matched_duration, "youtube"
+                )
+                if sp_dur and not matched_duration:
+                    matched_duration = sp_dur
+                sp_formats = [f for f in all_rf if f.get("kind") == "audio"]
+                all_res = _compute_resolved_sizes(
+                    ydl_sp, sp_yt_info["formats"], [], matched_duration, "youtube", all_rf
+                )
+                sp_resolved = {k: v for k, v in all_res.items() if k in {"m4a:source", "opus:source"}}
+    except Exception:
+        pass
 
     display_title = f"{artist} - {title}" if artist else title
     result = {
@@ -1258,12 +1578,14 @@ def _fetch_spotify_track(url: str) -> dict[str, Any]:
         "upload_date": upload_date,
         "available_qualities": [],
         "chapters": [],
-        "formats": [],
+        "formats": sp_formats,
+        "resolved_sizes": sp_resolved,
         "items": [],
         "has_photos": False,
         "has_videos": False,
         "is_audio_only": True,
         "preview_video_url": None,
+        "preview_qualities": [],
         "spotify_meta": {
             "track_id": track_id,
             "title": title,
@@ -1272,6 +1594,8 @@ def _fetch_spotify_track(url: str) -> dict[str, Any]:
             "audio_preview_url": audio_preview_url,
             "embed_url": f"https://open.spotify.com/embed/track/{track_id}?utm_source=generator",
             "date": upload_date,
+            "matched_title": matched_title,
+            "matched_channel": matched_channel,
         },
     }
     _SPOTIFY_CACHE[track_id] = (time.time(), result)
@@ -1377,11 +1701,17 @@ def _is_cookie_lock_error(msg: str) -> bool:
 
 
 def _resolve_instagram_share(url: str) -> str:
-    """Resolve instagram.com/share/<id> links to their canonical /reel/ or /p/ URL."""
+    """Resolve instagram.com/share/<id> links using Googlebot UA (avoids login redirect wall!)."""
     if "/share/" not in url.lower():
         return url
     try:
-        r = requests.get(url, headers={"User-Agent": BROWSER_UA}, allow_redirects=True, timeout=10, stream=True)
+        r = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"},
+            allow_redirects=True,
+            timeout=8,
+            stream=True,
+        )
         final = r.url
         r.close()
         if final and "instagram.com" in final.lower() and "/share/" not in final.lower():
@@ -1680,7 +2010,7 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
     # For Twitter/X, augment or fall back to FxTwitter (handles 1–4 photos & mixed carousels without login!)
     fx_info = _fetch_fxtwitter(url) if platform == "twitter" else None
     if fx_info and (not info or fx_info.get("has_photos")):
-        # If yt-dlp also succeeded with video formats, keep its video formats attached
+        # If yt-dlp also succeeded with video formats, keep its video formats, exact sizes & preview qualities attached
         if info and info.get("formats"):
             aq, rf = _build_formats_list(info["formats"])
             dur, rf = _enrich_sizes_and_duration(info["formats"], rf, fx_info.get("duration"), platform)
@@ -1688,6 +2018,12 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
             fx_info["available_qualities"] = aq
             fx_info["formats"] = rf
             fx_info["has_videos"] = True
+            fx_info["preview_qualities"] = _build_preview_qualities(info["formats"], info)
+            try:
+                with yt_dlp.YoutubeDL(_base_ydl_opts(platform)) as ydl_sel:
+                    fx_info["resolved_sizes"] = _compute_resolved_sizes(ydl_sel, info["formats"], aq, dur, platform, rf)
+            except Exception:
+                fx_info["resolved_sizes"] = {}
         if fx_info.get("items"):
             fx_info["items"] = _enrich_photo_sizes(fx_info["items"], platform)
         if fx_info.get("preview_video_url"):
@@ -1741,6 +2077,14 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
                     dur, rf = _enrich_sizes_and_duration(first_video_entry.get("formats", []), rf, dur, platform)
                 items = _enrich_photo_sizes(items, platform)
                 preview_video_url = _pick_preview_video_url(first_video_entry.get("formats", []), first_video_entry) if first_video_entry else None
+                preview_qualities = _build_preview_qualities(first_video_entry.get("formats", []), first_video_entry) if first_video_entry else []
+                resolved_sizes_car: dict[str, dict[str, Any]] = {}
+                if first_video_entry and first_video_entry.get("formats"):
+                    try:
+                        with yt_dlp.YoutubeDL(_base_ydl_opts(platform)) as ydl_sel:
+                            resolved_sizes_car = _compute_resolved_sizes(ydl_sel, first_video_entry["formats"], aq, dur, platform, rf)
+                    except Exception:
+                        resolved_sizes_car = {}
                 thumb = _proxy_thumb(info.get("thumbnail") or (items[0]["thumbnail"] if items else None))
                 raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
                 clean_title = _clean_media_title(info.get("title"), platform, raw_ch)
@@ -1759,10 +2103,12 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
                     "available_qualities": aq,
                     "chapters": [],
                     "formats": rf,
+                    "resolved_sizes": resolved_sizes_car,
                     "items": items,
                     "has_photos": any(it["type"] == "photo" for it in items),
                     "has_videos": any(it["type"] == "video" for it in items),
                     "preview_video_url": preview_video_url,
+                    "preview_qualities": preview_qualities,
                 }
             else:
                 info = valid_entries[0]
@@ -1827,6 +2173,8 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
                         "end_time": float(ch["end_time"]),
                     }
                 )
+        if not chapters and info.get("description"):
+            chapters = _parse_chapters_from_description(str(info.get("description") or ""), duration)
 
         thumbnail = info.get("thumbnail")
         if not thumbnail and info.get("thumbnails"):
@@ -1835,10 +2183,11 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
         # Pick best muxed video+audio URL for preview on ALL platforms (including YouTube!)
         # Guarantees 100% of videos play even when YouTube embedding is disabled or blocked on localhost.
         preview_video_url = _pick_preview_video_url(formats_raw, info)
+        preview_qualities = _build_preview_qualities(formats_raw, info)
         resolved_sizes: dict[str, dict[str, Any]] = {}
         try:
             with yt_dlp.YoutubeDL(_base_ydl_opts(platform)) as ydl_sel:
-                resolved_sizes = _compute_resolved_sizes(ydl_sel, formats_raw, available_qualities, duration, platform)
+                resolved_sizes = _compute_resolved_sizes(ydl_sel, formats_raw, available_qualities, duration, platform, raw_formats)
         except Exception:
             resolved_sizes = {}
         raw_ch = info.get("uploader") or info.get("channel") or platform.capitalize()
@@ -1865,6 +2214,7 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
             "has_photos": False,
             "has_videos": True,
             "preview_video_url": preview_video_url,
+            "preview_qualities": preview_qualities,
         }
 
     # Fall back to gallery-dl for Instagram/Facebook/Twitter photo & carousel posts
@@ -2943,12 +3293,16 @@ async def clear_cookies() -> dict[str, Any]:
 @app.post("/api/info")
 async def media_info(payload: InfoRequest) -> dict[str, Any]:
     url, platform = _validate_media_url(payload.url)
+    _append_log("Fetch", f"[{platform}] {url[:110]}")
     try:
-        return await asyncio.to_thread(_extract_info_sync, url, platform)
+        res = await asyncio.to_thread(_extract_info_sync, url, platform)
+        _append_log("Fetch", f"OK: {res.get('title', '')[:70]} ({len(res.get('chapters') or [])} ch)")
+        return res
     except HTTPException:
         raise
     except Exception as exc:
         clean = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
+        _append_log("FetchErr", clean[:220])
         raise HTTPException(status_code=422, detail=clean) from exc
 
 
@@ -2985,6 +3339,7 @@ async def start_download(payload: DownloadRequest) -> dict[str, Any]:
     job = DownloadJob(id=uuid.uuid4().hex[:12], url=url)
     with JOBS_LOCK:
         JOBS[job.id] = job
+    _append_log("DL", f"Queued [{platform}] {payload.mode}/{fmt} {payload.quality} -> {(payload.title_hint or url)[:60]}")
 
     t = threading.Thread(target=_download_worker, args=(job, clean_req, platform, start_sec, end_sec), daemon=True)
     t.start()
@@ -3131,5 +3486,63 @@ async def list_history() -> dict[str, Any]:
             j.snapshot()
             for j in sorted(JOBS.values(), key=lambda x: x.created_at, reverse=True)
             if j.status == "done" and j.filename
-        ][:15]
+        ][:30]
     return {"files": recent}
+
+
+@app.delete("/api/history")
+async def clear_history(payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    ids: Optional[set[str]] = None
+    if isinstance(payload, dict) and isinstance(payload.get("ids"), list):
+        ids = {str(x) for x in payload["ids"]}
+    removed = 0
+    with JOBS_LOCK:
+        targets = [
+            jid for jid, j in JOBS.items()
+            if j.status in {"done", "error", "cancelled"} and (ids is None or jid in ids)
+        ]
+        for jid in targets:
+            j = JOBS.pop(jid, None)
+            if j and j.file_path:
+                try:
+                    Path(j.file_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            removed += 1
+    _append_log("History", f"Cleared {removed} history item(s)")
+    return {"ok": True, "removed": removed}
+
+
+@app.get("/api/logs")
+async def get_logs() -> dict[str, Any]:
+    with APPS_LOGS_LOCK:
+        text = "\n".join(APP_LOGS) if APP_LOGS else "No logs recorded yet."
+    return {"logs": text, "count": len(APP_LOGS)}
+
+
+@app.delete("/api/logs")
+async def clear_logs() -> dict[str, Any]:
+    with APPS_LOGS_LOCK:
+        APP_LOGS.clear()
+    return {"ok": True}
+
+
+@app.post("/api/update-engine")
+async def update_engine() -> dict[str, Any]:
+    if getattr(sys, "frozen", False):
+        return {"ok": False, "message": "Self-contained executable: update via the latest ClipFetch.exe release on GitHub."}
+    try:
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        ok = proc.returncode == 0
+        msg = "yt-dlp updated cleanly!" if ok else (proc.stderr or proc.stdout or "Update failed")[-240:]
+        _append_log("Engine", msg)
+        return {"ok": ok, "message": msg}
+    except Exception as exc:
+        _append_log("EngineErr", str(exc))
+        return {"ok": False, "message": str(exc)}

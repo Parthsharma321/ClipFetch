@@ -14,7 +14,7 @@ import time
 import webbrowser
 
 APP_NAME = "ClipFetch"
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.1.0"
 APP_AUTHOR = "Parth Sharma"
 APP_URL_HOST = "127.0.0.1"
 
@@ -87,6 +87,10 @@ def _setup_safe_stdio() -> None:
 
 
 def _run_server(port: int, server_holder: dict) -> None:
+    if not getattr(sys, "frozen", False):
+        web_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "web"))
+        if os.path.isdir(web_dir) and web_dir not in sys.path:
+            sys.path.insert(0, web_dir)
     import uvicorn
     import app as clipfetch_app
 
@@ -124,6 +128,11 @@ def main() -> None:
     # Ensure multiprocessing / PyInstaller behave cleanly on Windows
     if sys.platform == "win32":
         os.environ.setdefault("PYTHONUTF8", "1")
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ParthSharma.ClipFetch")
+        except Exception:
+            pass
 
     port = _find_free_port(8000)
     url = f"http://{APP_URL_HOST}:{port}/"

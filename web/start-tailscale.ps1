@@ -16,9 +16,13 @@ if (-not $ts) {
     exit 1
 }
 
-$venvPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+$rootDir = Split-Path $PSScriptRoot -Parent
+$venvPython = Join-Path $rootDir ".venv\Scripts\python.exe"
 if (-not (Test-Path $venvPython)) {
-    Write-Host "Virtual environment missing. Run start.bat first." -ForegroundColor Yellow
+    $venvPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+}
+if (-not (Test-Path $venvPython)) {
+    Write-Host "Virtual environment missing. Run web\start.bat first." -ForegroundColor Yellow
     exit 1
 }
 

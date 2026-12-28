@@ -4,10 +4,12 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 root = Path(SPECPATH).resolve()
+repo_root = root.parent
+web_dir = repo_root / "web"
 
 datas = [
-    (str(root / "static"), "static"),
-    (str(root / "LICENSE"), "."),
+    (str(web_dir / "static"), "static"),
+    (str(repo_root / "LICENSE"), "."),
 ]
 # Include yt-dlp-ejs JS challenge scripts, gallery-dl extractors, certifi CA bundle
 datas += collect_data_files("certifi")
@@ -50,7 +52,7 @@ hiddenimports += collect_submodules("gallery_dl.extractor")
 
 a = Analysis(
     [str(root / "desktop.py")],
-    pathex=[str(root)],
+    pathex=[str(root), str(web_dir)],
     binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
@@ -74,7 +76,7 @@ exe_kwargs = dict(
 )
 
 if sys.platform == "win32":
-    exe_kwargs["icon"] = str(root / "static" / "favicon.ico")
+    exe_kwargs["icon"] = str(web_dir / "static" / "favicon.ico")
     exe_kwargs["version"] = str(root / "version_info.txt")
 
 exe = EXE(

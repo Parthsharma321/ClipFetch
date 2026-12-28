@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <div class="app-shell">
@@ -48,18 +48,13 @@
             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
           </svg>
         </button>
-        <button class="icon-btn" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme">
-          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="5"></circle>
-            <line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-            <line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-          </svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
         </button>
+        <button class="icon-btn hidden" id="themeToggle" title="Toggle light / dark theme" aria-label="Toggle theme"></button>
       </div>
     </header>
 
@@ -138,6 +133,7 @@
               <div class="sp-embed-fallback hidden" id="spEmbedFallback"></div>
               <audio id="spAudio" preload="none"></audio>
               <p class="sp-note">Full song with HD album cover &amp; tags downloads below.</p>
+              <p class="sp-matched mono hidden" id="spMatchedSource"></p>
             </div>
           </div>
 
@@ -145,6 +141,12 @@
             <img id="videoThumb" src="" alt="Media thumbnail" />
             <div id="ytPlayerMount" class="yt-player-mount hidden"></div>
             <video id="html5Preview" class="yt-player-mount hidden" controls playsinline preload="metadata"></video>
+            <audio id="html5PreviewAudio" preload="none"></audio>
+            <!-- In-player Quality Selector Pill (works across YT, IG, FB & X!) -->
+            <div class="preview-quality-wrap hidden" id="previewQualityWrap">
+              <button type="button" class="preview-quality-btn" id="previewQualityBtn" title="Switch preview quality" aria-haspopup="menu" aria-expanded="false">Auto</button>
+              <div class="preview-quality-menu hidden" id="previewQualityMenu" role="menu"></div>
+            </div>
             <button type="button" class="thumb-play-btn hidden" id="loadPreviewBtn" title="Load interactive preview player to scrub timestamps">
               <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
               <span>Preview Player</span>
@@ -216,7 +218,10 @@
 
             <div class="ts-inputs-grid">
               <div class="ts-field">
-                <label for="startTimeInput">Start Time</label>
+                <div class="ts-label-row">
+                  <label for="startTimeInput">Start Time</label>
+                  <button type="button" class="ts-pick-btn" id="pickStartBtn">Pick</button>
+                </div>
                 <div class="ts-control">
                   <button type="button" class="nudge-btn" data-target="start" data-delta="-1" title="Minus 1s">−1s</button>
                   <input type="text" id="startTimeInput" class="mono" placeholder="0:00" spellcheck="false" />
@@ -225,7 +230,10 @@
               </div>
 
               <div class="ts-field">
-                <label for="endTimeInput">End Time</label>
+                <div class="ts-label-row">
+                  <label for="endTimeInput">End Time</label>
+                  <button type="button" class="ts-pick-btn" id="pickEndBtn">Pick</button>
+                </div>
                 <div class="ts-control">
                   <button type="button" class="nudge-btn" data-target="end" data-delta="-1" title="Minus 1s">−1s</button>
                   <input type="text" id="endTimeInput" class="mono" placeholder="End" spellcheck="false" />
@@ -239,12 +247,10 @@
               <div class="chapters-list" id="chaptersList"></div>
             </div>
 
-            <div class="option-row">
-              <label class="toggle">
-                <input type="checkbox" id="accurateCutToggle" checked />
-                <span class="toggle-ui"></span>
-                <span>Frame-accurate cut <small class="muted">(re-encodes edges so timestamps match exactly)</small></span>
-              </label>
+            <div class="option-row auto-cut-row">
+              <input type="checkbox" id="accurateCutToggle" checked class="hidden" />
+              <span class="auto-cut-pill" id="autoCutBadge">AUTO CUT</span>
+              <span class="auto-cut-desc" id="autoCutDesc">Frame-accurate on short H.264 clips · instant copy on long/4K</span>
             </div>
           </section>
 
@@ -425,18 +431,20 @@
       </div>
     </main>
 
-    <!-- Active Download Progress Card -->
+    <!-- Active Downloads & Queue Card -->
     <section class="card progress-card hidden" id="progressCard">
       <div class="progress-head">
         <div>
           <div class="progress-status-row">
             <span class="status-badge" id="jobStatusBadge">Working</span>
-            <h3 id="jobStageLabel">Preparing download…</h3>
+            <h3 id="queueHeaderLabel">Downloads</h3>
           </div>
+          <p class="card-sub" id="jobStageLabel">Preparing download…</p>
           <p class="card-sub mono" id="jobFilename"></p>
         </div>
         <div class="progress-actions">
           <button type="button" class="btn btn-ghost btn-sm hidden" id="cancelJobBtn">Cancel</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="clearQueueDoneBtn">Clear done</button>
           <a class="btn btn-secondary btn-sm hidden" id="saveFileBtn" download>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
             <span>Download Again</span>
@@ -456,6 +464,7 @@
       </div>
 
       <div class="alert alert-error hidden" id="jobError"></div>
+      <div class="queue-list hidden" id="queueList"></div>
     </section>
 
     <!-- Recent Downloads (this session) -->
@@ -466,13 +475,132 @@
           <p class="card-sub">Files download directly to your device and auto-clean from the server.</p>
         </div>
         <div class="header-actions">
-          <button type="button" class="btn btn-ghost btn-sm" id="refreshHistoryBtn">Refresh</button>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="selectHistoryBtn">Select</button>
+          <button type="button" class="btn btn-ghost btn-sm danger-link hidden" id="deleteAllHistoryBtn">Delete All</button>
+        </div>
+      </div>
+      <div class="history-select-bar hidden" id="historySelectBar">
+        <span id="historySelCount" class="mono">0 selected</span>
+        <div class="header-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="historySelAllBtn">All</button>
+          <button type="button" class="btn btn-danger btn-sm" id="historyDeleteSelBtn" disabled>Delete</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="historySelDoneBtn">Done</button>
         </div>
       </div>
       <div class="history-list" id="historyList">
-        <div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, or X above.</div>
+        <div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, X, or Spotify above.</div>
       </div>
     </section>
+  </div>
+
+  <!-- Settings Modal (Matches Android v3.6.5!) -->
+  <div class="modal-backdrop hidden" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card modal-settings">
+      <div class="card-header" style="margin-bottom:14px">
+        <div>
+          <h3 id="settingsModalTitle">Settings</h3>
+          <p class="card-sub">ClipFetch PC · Developed by Parth Sharma</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeSettingsModal" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <span class="mini-label">Appearance</span>
+      <div class="settings-box">
+        <div class="settings-theme-title" id="settingsThemeTitle">Dark theme</div>
+        <div class="segmented-tabs theme-seg" id="settingsThemeSeg">
+          <button type="button" class="tab" id="setThemeLight">Light</button>
+          <button type="button" class="tab active" id="setThemeDark">Dark</button>
+        </div>
+        <p class="audio-note" id="settingsThemeSub">Sleek obsidian dark mode is active.</p>
+      </div>
+
+      <span class="mini-label" style="margin-top:14px">Downloads &amp; Defaults</span>
+      <div class="settings-box">
+        <label class="toggle settings-toggle">
+          <input type="checkbox" id="setDefaultH264" />
+          <span class="toggle-ui"></span>
+          <span>Default Universal H.264 / AAC <small class="muted">(off = smaller native AV1/VP9)</small></span>
+        </label>
+        <div class="settings-divider"></div>
+        <label class="toggle settings-toggle">
+          <input type="checkbox" id="setAutoLoad" checked />
+          <span class="toggle-ui"></span>
+          <span>Auto-load pasted links</span>
+        </label>
+        <div class="settings-divider"></div>
+        <label class="toggle settings-toggle">
+          <input type="checkbox" id="setDesktopNotif" checked />
+          <span class="toggle-ui"></span>
+          <span>Show desktop notification when download finishes</span>
+        </label>
+      </div>
+
+      <span class="mini-label" style="margin-top:14px">Engine &amp; Diagnostics</span>
+      <div class="settings-box settings-btn-stack">
+        <button type="button" class="btn btn-green btn-sm" id="setUpdateEngineBtn">Update yt-dlp Engine</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="setViewLogsBtn">Check App &amp; Download Logs</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="setOpenCookiesBtn">Manage Optional Cookies</button>
+      </div>
+
+      <span class="mini-label" style="margin-top:14px">About</span>
+      <div class="settings-box about-box">
+        <img src="/static/favicon.svg?v=1" alt="ClipFetch" width="36" height="36" style="border-radius:9px" />
+        <div>
+          <strong>ClipFetch PC v2.1.0</strong>
+          <p class="card-sub">Developed by Parth Sharma · MIT License © 2026</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Logs Modal -->
+  <div class="modal-backdrop hidden" id="logsModal" role="dialog" aria-modal="true" aria-labelledby="logsModalTitle">
+    <div class="modal-card modal-logs">
+      <div class="card-header" style="margin-bottom:10px">
+        <h3 id="logsModalTitle">App &amp; Download Logs</h3>
+        <div class="header-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="copyLogsBtn" style="color:var(--ok)">Copy</button>
+          <button type="button" class="btn btn-ghost btn-sm danger-link" id="clearLogsBtn">Clear</button>
+          <button type="button" class="icon-btn" id="closeLogsModal" aria-label="Close logs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+      </div>
+      <pre class="logs-pre mono" id="logsBody">Loading logs…</pre>
+    </div>
+  </div>
+
+  <!-- Exact Timestamp Picker Modal -->
+  <div class="modal-backdrop hidden" id="timePickerModal" role="dialog" aria-modal="true" aria-labelledby="tpModalTitle">
+    <div class="modal-card" style="max-width:360px">
+      <h3 id="tpModalTitle" style="margin:0 0 2px">Pick Start Time</h3>
+      <p class="card-sub" id="tpModalSub">Select exact timestamp</p>
+      <div class="tp-grid">
+        <div class="tp-col">
+          <label for="tpHour">Hours</label>
+          <input type="number" id="tpHour" class="mono" min="0" max="99" value="0" />
+        </div>
+        <div class="tp-col">
+          <label for="tpMin">Min</label>
+          <input type="number" id="tpMin" class="mono" min="0" max="59" value="0" />
+        </div>
+        <div class="tp-col">
+          <label for="tpSec">Sec</label>
+          <input type="number" id="tpSec" class="mono" min="0" max="59" value="0" />
+        </div>
+      </div>
+      <div class="tp-presets">
+        <button type="button" class="btn btn-ghost btn-sm" id="tpZeroBtn">0:00</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="tpCurrentBtn">Current</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="tpEndBtn">End</button>
+      </div>
+      <div class="action-bar" style="margin-top:14px">
+        <button type="button" class="btn btn-ghost btn-sm" id="tpCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="tpApplyBtn">Set Time</button>
+      </div>
+    </div>
   </div>
 
   <!-- Optional Cookies Modal -->
@@ -541,6 +669,6 @@
   </div>
 
   <div class="toast hidden" id="toast"></div>
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

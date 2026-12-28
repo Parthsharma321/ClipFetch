@@ -29,9 +29,23 @@
     ytPlayer: null,
     ytReady: false,
     usingHtml5Preview: false,
+    previewQualities: [],
+    activePreviewQualityLabel: "",
+    activePreviewAudioUrl: null,
     cookieMode: "none",
     lastFetchedUrl: "",
     autoDownloadedJobs: new Set(),
+    // PC v2.0 parity state
+    queue: [],
+    isQueueRunning: false,
+    historyFiles: [],
+    historySelectMode: false,
+    selectedHistoryIds: new Set(),
+    selectedChapterIdx: -1,
+    tpTarget: "start",
+    autoLoadEnabled: localStorage.getItem("clipfetch_auto_load") !== "0",
+    desktopNotifEnabled: localStorage.getItem("clipfetch_desktop_notif") !== "0",
+    baseTitle: document.title,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -97,13 +111,81 @@
     el.classList.remove("hidden");
   }
 
+  function applyTheme(theme) {
+    const isDark = theme !== "light";
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    localStorage.setItem("clipfetch_theme", isDark ? "dark" : "light");
+    const tTitle = $("settingsThemeTitle");
+    const tSub = $("settingsThemeSub");
+    const bLight = $("setThemeLight");
+    const bDark = $("setThemeDark");
+    if (tTitle) tTitle.textContent = isDark ? "Dark theme" : "Light theme";
+    if (tSub) tSub.textContent = isDark ? "Sleek obsidian dark mode is active." : "Clean classic light mode is active.";
+    if (bLight) bLight.classList.toggle("active", !isDark);
+    if (bDark) bDark.classList.toggle("active", isDark);
+  }
+
   function initTheme() {
     const saved = localStorage.getItem("clipfetch_theme") || "dark";
-    document.documentElement.setAttribute("data-theme", saved);
-    $("themeToggle").addEventListener("click", () => {
-      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
-      localStorage.setItem("clipfetch_theme", next);
+    applyTheme(saved);
+    const savedH264 = localStorage.getItem("clipfetch_default_h264") === "1";
+    const h264Toggle = $("compatibleMp4Toggle");
+    if (h264Toggle) h264Toggle.checked = savedH264;
+  }
+
+  function maybeNotifyDone(title, body) {
+    if (!state.desktopNotifEnabled || !("Notification" in window)) return;
+    try {
+      if (Notification.permission === "granted") {
+        new Notification(title, { body, icon: "/static/icon-192.png" });
+      }
+    } catch {}
+  }
+
+  function shouldAutoReencodeTrim() {
+    if (!state.video || state.mode !== "video" || state.videoFormat !== "mp4" || !isTrimmed()) return false;
+    const clipDur = Math.max(0, (state.endSec || state.duration) - (state.startSec || 0));
+    if (clipDur <= 0 || clipDur > 45) return false;
+    const qNum = state.videoQuality === "best" ? 1080 : (Number(state.videoQuality) || 1080);
+    if (qNum > 1080) return false;
+    const v = pickBestVideoStream(state.video.formats || [], state.videoQuality, state.videoFormat);
+    const vc = (v && v.vcodec ? v.vcodec : "").toLowerCase();
+    return !vc || vc.startsWith("avc") || vc.includes("h264");
+  }
+
+  function renderQueueUI() {
+    const list = $("queueList");
+    const hdr = $("queueHeaderLabel");
+    const clearBtn = $("clearQueueDoneBtn");
+    if (!list || !hdr) return;
+    const active = state.queue.filter((q) => q.status === "downloading").length;
+    const pending = state.queue.filter((q) => q.status === "queued").length;
+    const doneCount = state.queue.filter((q) => ["done", "error", "cancelled"].includes(q.status)).length;
+    if (active && pending) hdr.textContent = `Downloads (${pending} queued)`;
+    else if (active) hdr.textContent = "Downloading…";
+    else if (pending) hdr.textContent = `Downloads (${pending} queued)`;
+    else if (doneCount) hdr.textContent = `Downloads (${doneCount} done)`;
+    else hdr.textContent = "Downloads";
+    if (clearBtn) clearBtn.classList.toggle("hidden", doneCount === 0);
+    if (state.queue.length === 0) {
+      list.classList.add("hidden");
+      list.innerHTML = "";
+      return;
+    }
+    list.classList.remove("hidden");
+    list.innerHTML = "";
+    state.queue.forEach((item, idx) => {
+      const div = document.createElement("div");
+      div.className = "queue-item";
+      const lbl = item.status === "done" ? "SAVED" : item.status.toUpperCase();
+      div.innerHTML = `
+        <div style="min-width:0;flex:1">
+          <div class="queue-item-title">${idx + 1}. ${item.title}</div>
+          <div class="queue-item-sub mono">${item.summary}${item.detail ? ` · ${item.detail}` : ""}</div>
+        </div>
+        <span class="queue-badge ${item.status}">${lbl}</span>
+      `;
+      list.appendChild(div);
     });
   }
 
@@ -274,6 +356,15 @@
       if (data.upload_date && data.upload_date.length === 8) metaParts.push(data.upload_date.slice(0, 4));
       if (state.duration > 0) metaParts.push(`Full length ${formatTime(state.duration)}`);
       $("spMeta").textContent = metaParts.join(" · ");
+      const matchedEl = $("spMatchedSource");
+      if (matchedEl) {
+        if (sp.matched_title) {
+          matchedEl.textContent = `Source match: ${sp.matched_title}${sp.matched_channel ? ` (${sp.matched_channel})` : ""}`;
+          matchedEl.classList.remove("hidden");
+        } else {
+          matchedEl.classList.add("hidden");
+        }
+      }
 
       if (sp.audio_preview_url) {
         $("spAudioControls").classList.remove("hidden");
@@ -297,6 +388,18 @@
     thumb.classList.remove("hidden");
     thumb.classList.toggle("contain", isPhotoOnly || data.platform === "spotify");
     updatePhotoPreviewControls();
+
+    // Reset preview player & quality menu cleanly
+    const pAudio = $("html5PreviewAudio");
+    if (pAudio) { pAudio.pause(); pAudio.removeAttribute("src"); }
+    $("previewQualityWrap").classList.add("hidden");
+    $("previewQualityMenu").classList.add("hidden");
+    state.previewQualities = Array.isArray(data.preview_qualities) ? data.preview_qualities : [];
+    state.activePreviewQualityLabel = "";
+    state.activePreviewAudioUrl = null;
+    if (!state.previewQualities.length && data.preview_video_url) {
+      state.previewQualities = [{ label: "Auto", url: data.preview_video_url, audio_url: null, muxed: true }];
+    }
 
     // Platform badge
     const pBadge = $("platformBadge");
@@ -345,22 +448,26 @@
     $("endTimeInput").value = state.duration > 0 ? formatTime(state.duration) : "";
     $("rangeWrap").classList.toggle("hidden", state.duration <= 0);
 
-    // Chapters
+    // Chapters (PC-style pills with active highlight + seek preview!)
     const chWrap = $("chaptersWrap");
     const chList = $("chaptersList");
     chList.innerHTML = "";
+    state.selectedChapterIdx = -1;
     if (data.chapters && data.chapters.length > 0) {
       chWrap.classList.remove("hidden");
-      data.chapters.forEach((ch) => {
+      data.chapters.forEach((ch, idx) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "chapter-chip";
         btn.innerHTML = `<span class="ch-time">${formatTime(ch.start_time)}</span><span>${ch.title}</span>`;
         btn.addEventListener("click", () => {
+          state.selectedChapterIdx = idx;
+          chList.querySelectorAll(".chapter-chip").forEach((c, ci) => c.classList.toggle("active", ci === idx));
           state.startSec = ch.start_time;
           state.endSec = ch.end_time;
           syncTrimUI();
-          if (state.ytReady && state.ytPlayer) state.ytPlayer.seekTo(ch.start_time, true);
+          if (state.usingHtml5Preview) $("html5Preview").currentTime = ch.start_time;
+          else if (state.ytReady && state.ytPlayer) state.ytPlayer.seekTo(ch.start_time, true);
           showToast(`Selected chapter: ${ch.title}`);
         });
         chList.appendChild(btn);
@@ -876,6 +983,18 @@
     } else {
       sizeEl.classList.add("hidden");
     }
+    // Keep hidden accurateCutToggle synchronized with smart Auto Cut rule!
+    const autoCut = shouldAutoReencodeTrim();
+    const accEl = $("accurateCutToggle");
+    if (accEl) accEl.checked = autoCut;
+    const descEl = $("autoCutDesc");
+    if (descEl && state.mode === "video" && isTrimmed()) {
+      descEl.textContent = autoCut
+        ? "Frame-accurate re-encode selected automatically (short H.264 clip)"
+        : "Instant stream-copy (-c copy) selected automatically (long / 4K / AV1)";
+    } else if (descEl) {
+      descEl.textContent = "Frame-accurate on short H.264 clips · instant copy on long/4K";
+    }
   }
 
   function loadYouTubeIframeAPI() {
@@ -891,13 +1010,58 @@
     });
   }
 
-  function startHtml5Preview() {
-    if (!state.video || !state.video.preview_video_url) return false;
-    state.usingHtml5Preview = true;
-    $("ytPlayerMount").classList.add("hidden");
-    $("ytPlayerMount").innerHTML = "";
+  function renderPreviewQualityMenu() {
+    const wrap = $("previewQualityWrap");
+    const btn = $("previewQualityBtn");
+    const menu = $("previewQualityMenu");
+    if (!wrap || !btn || !menu) return;
+    const opts = state.previewQualities || [];
+    if (!state.usingHtml5Preview || opts.length === 0) {
+      wrap.classList.add("hidden");
+      menu.classList.add("hidden");
+      return;
+    }
+    btn.textContent = `${state.activePreviewQualityLabel || opts[0].label}${opts.length > 1 ? " ▾" : ""}`;
+    menu.innerHTML = "";
+    opts.forEach((opt) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      const isActive = opt.label === state.activePreviewQualityLabel;
+      b.className = "preview-quality-opt" + (isActive ? " active" : "");
+      b.innerHTML = `<span>${opt.label}</span><span>${isActive ? "✓" : ""}</span>`;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.classList.add("hidden");
+        btn.setAttribute("aria-expanded", "false");
+        switchPreviewQuality(opt);
+      });
+      menu.appendChild(b);
+    });
+    wrap.classList.remove("hidden");
+  }
+
+  function applyPreviewOption(opt, resumeTime = 0, keepPlaying = false) {
     const h5 = $("html5Preview");
-    h5.onloadedmetadata = () => {
+    const h5a = $("html5PreviewAudio");
+    state.activePreviewQualityLabel = opt.label;
+    state.activePreviewAudioUrl = opt.audio_url || null;
+
+    if (h5a) {
+      h5a.pause();
+      if (opt.audio_url) {
+        h5a.src = opt.audio_url;
+        h5a.volume = h5.volume;
+        h5a.muted = h5.muted;
+        h5a.playbackRate = h5.playbackRate || 1;
+      } else {
+        h5a.removeAttribute("src");
+      }
+    }
+
+    h5.muted = opt.audio_url ? true : false;
+    h5.src = opt.url;
+    const onReady = () => {
+      h5.removeEventListener("loadedmetadata", onReady);
       if ((!state.duration || state.duration <= 0) && Number.isFinite(h5.duration) && h5.duration > 0) {
         state.duration = h5.duration;
         state.startSec = 0;
@@ -907,18 +1071,97 @@
         $("rangeWrap").classList.remove("hidden");
         syncTrimUI();
       }
+      if (resumeTime > 0) {
+        try { h5.currentTime = resumeTime; } catch {}
+        if (h5a && opt.audio_url) {
+          try { h5a.currentTime = resumeTime; } catch {}
+        }
+      }
+      if (keepPlaying) {
+        h5.play().catch(() => {});
+        if (h5a && opt.audio_url) h5a.play().catch(() => {});
+      }
     };
+    h5.addEventListener("loadedmetadata", onReady);
+    renderPreviewQualityMenu();
+  }
+
+  function switchPreviewQuality(opt) {
+    if (!opt || opt.label === state.activePreviewQualityLabel) return;
+    const h5 = $("html5Preview");
+    const curTime = h5.currentTime || 0;
+    const wasPlaying = !h5.paused && !h5.ended;
+    applyPreviewOption(opt, curTime, wasPlaying);
+    showToast(`Preview quality: ${opt.label}`);
+  }
+
+  function bindPreviewAudioSync() {
+    const h5 = $("html5Preview");
+    const h5a = $("html5PreviewAudio");
+    if (!h5 || !h5a || h5.dataset.audioSynced) return;
+    h5.dataset.audioSynced = "1";
+    const hasSplit = () => Boolean(state.activePreviewAudioUrl && h5a.src);
+    h5.addEventListener("play", () => {
+      if (!hasSplit()) return;
+      if (Math.abs(h5a.currentTime - h5.currentTime) > 0.25) {
+        try { h5a.currentTime = h5.currentTime; } catch {}
+      }
+      h5a.play().catch(() => {});
+    });
+    h5.addEventListener("pause", () => { if (hasSplit()) h5a.pause(); });
+    h5.addEventListener("seeking", () => {
+      if (hasSplit()) { try { h5a.currentTime = h5.currentTime; } catch {} }
+    });
+    h5.addEventListener("seeked", () => {
+      if (hasSplit()) {
+        try { h5a.currentTime = h5.currentTime; } catch {}
+        if (!h5.paused) h5a.play().catch(() => {});
+      }
+    });
+    h5.addEventListener("ratechange", () => { if (hasSplit()) h5a.playbackRate = h5.playbackRate || 1; });
+    h5.addEventListener("volumechange", () => {
+      if (!hasSplit()) return;
+      // Keep video track muted during split playback; route user mute/volume to separate audio track
+      h5a.volume = h5.volume;
+    });
+    h5.addEventListener("waiting", () => { if (hasSplit()) h5a.pause(); });
+    h5.addEventListener("playing", () => {
+      if (!hasSplit()) return;
+      if (Math.abs(h5a.currentTime - h5.currentTime) > 0.25) {
+        try { h5a.currentTime = h5.currentTime; } catch {}
+      }
+      h5a.play().catch(() => {});
+    });
+    h5.addEventListener("ended", () => { if (hasSplit()) h5a.pause(); });
+  }
+
+  function startHtml5Preview() {
+    if (!state.video) return false;
+    const opts = state.previewQualities || [];
+    if (!opts.length && !state.video.preview_video_url) return false;
+    if (!opts.length) {
+      state.previewQualities = [{ label: "Auto", url: state.video.preview_video_url, audio_url: null, muxed: true }];
+    }
+    state.usingHtml5Preview = true;
+    $("ytPlayerMount").classList.add("hidden");
+    $("ytPlayerMount").innerHTML = "";
+    const h5 = $("html5Preview");
+    bindPreviewAudioSync();
     h5.onerror = () => {
       showToast("Preview stream unavailable — downloading still works.");
       h5.classList.add("hidden");
+      $("html5PreviewAudio").pause();
+      $("previewQualityWrap").classList.add("hidden");
       $("videoThumb").classList.remove("hidden");
       $("loadPreviewBtn").classList.remove("hidden");
       $("playerCapture").classList.add("hidden");
       state.usingHtml5Preview = false;
     };
-    h5.muted = false;
-    h5.volume = 1;
-    h5.src = state.video.preview_video_url;
+    // Prefer balanced muxed 720p/480p/360p for instant smooth startup, user can switch up to 1080p!
+    const preferred = state.previewQualities.find((o) => ["720p", "480p", "360p"].includes(o.label) && o.muxed)
+      || state.previewQualities.find((o) => ["720p", "480p", "360p"].includes(o.label))
+      || state.previewQualities[0];
+    applyPreviewOption(preferred, 0, true);
     h5.classList.remove("hidden");
     $("playerCapture").classList.remove("hidden");
     return true;
@@ -1021,7 +1264,7 @@
       selected_format_id: state.mode !== "raw" && matchedPreset ? matchedPreset.format_id : null,
       start_time: startStr,
       end_time: endStr,
-      accurate_cut: $("accurateCutToggle").checked,
+      accurate_cut: shouldAutoReencodeTrim(),
       compatible_mp4: $("compatibleMp4Toggle").checked,
       gif_fps: Number($("gifFps").value),
       gif_width: Number($("gifWidth").value),
@@ -1034,23 +1277,56 @@
       zip_photos: $("zipPhotosToggle").checked,
     };
 
-    $("downloadBtn").disabled = true;
+    const qItem = {
+      id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: state.video.title || "Media",
+      summary: $("selectionSummary").textContent || outputFormat.toUpperCase(),
+      payload,
+      status: "queued",
+      detail: "",
+      jobId: null,
+    };
+    state.queue.push(qItem);
+    $("progressCard").classList.remove("hidden");
+    renderQueueUI();
+    if (state.isQueueRunning) {
+      showToast(`Added to queue (#${state.queue.filter((x) => x.status === "queued").length})`);
+      return;
+    }
+    processNextQueueItem();
+  }
+
+  async function processNextQueueItem() {
+    const next = state.queue.find((q) => q.status === "queued");
+    if (!next) {
+      state.isQueueRunning = false;
+      document.title = state.baseTitle;
+      renderQueueUI();
+      return;
+    }
+    state.isQueueRunning = true;
+    next.status = "downloading";
+    renderQueueUI();
     try {
       const res = await fetch("/api/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(next.payload),
       });
       const job = await res.json();
       if (!res.ok) throw new Error(job.detail || "Could not start download.");
-      subscribeJob(job.id);
+      next.jobId = job.id;
+      subscribeJob(job.id, next);
     } catch (err) {
-      $("downloadBtn").disabled = false;
+      next.status = "error";
+      next.detail = err.message;
       showError(err.message);
+      renderQueueUI();
+      processNextQueueItem();
     }
   }
 
-  function subscribeJob(jobId) {
+  function subscribeJob(jobId, qItem) {
     if (state.eventSource) { state.eventSource.close(); state.eventSource = null; }
     state.activeJobId = jobId;
     const card = $("progressCard");
@@ -1066,16 +1342,31 @@
       try {
         const snap = JSON.parse(evt.data);
         renderJob(snap);
+        if (snap.percent > 0 && !["done", "error", "cancelled"].includes(snap.status)) {
+          document.title = `[${Math.round(snap.percent)}%] ClipFetch`;
+        }
         if (["done", "error", "cancelled"].includes(snap.status)) {
           es.close();
           state.eventSource = null;
-          $("downloadBtn").disabled = false;
-          if (snap.status === "done") loadHistory();
+          if (qItem) {
+            qItem.status = snap.status;
+            qItem.detail = snap.filename || snap.error || "";
+          }
+          renderQueueUI();
+          if (snap.status === "done") {
+            loadHistory();
+            maybeNotifyDone("ClipFetch · Saved!", snap.filename || qItem?.title || "Download complete");
+          }
+          processNextQueueItem();
         }
       } catch {}
     };
     es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) $("downloadBtn").disabled = false;
+      if (es.readyState === EventSource.CLOSED) {
+        if (qItem && qItem.status === "downloading") qItem.status = "error";
+        renderQueueUI();
+        processNextQueueItem();
+      }
     };
   }
 
@@ -1262,32 +1553,63 @@
     try {
       const res = await fetch("/api/history");
       const data = await res.json();
-      const list = $("historyList");
-      if (!data.files || data.files.length === 0) {
-        list.innerHTML = `<div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, or X above.</div>`;
-        return;
-      }
-      list.innerHTML = "";
-      data.files.forEach((f) => {
-        const row = document.createElement("div");
-        row.className = "history-item";
-        const dateStr = new Date((f.created_at || Date.now() / 1000) * 1000).toLocaleTimeString();
-        const ext = (f.ext || (f.filename || "").split(".").pop() || "file").toLowerCase();
-        row.innerHTML = `
-          <div class="history-info">
-            <span class="ext-badge">${ext}</span>
-            <div style="min-width:0">
-              <div class="history-name" title="${f.filename}">${f.filename}</div>
-              <div class="history-meta mono">${formatBytes(f.file_size || f.size_bytes)} · ${dateStr} · Sent to device</div>
-            </div>
-          </div>
-          <div class="history-actions">
-            <span class="status-badge done">Done</span>
-          </div>
-        `;
-        list.appendChild(row);
-      });
+      state.historyFiles = data.files || [];
+      const validIds = new Set(state.historyFiles.map((f) => f.id));
+      [...state.selectedHistoryIds].forEach((id) => { if (!validIds.has(id)) state.selectedHistoryIds.delete(id); });
+      renderHistoryUI();
     } catch {}
+  }
+
+  function renderHistoryUI() {
+    const list = $("historyList");
+    const files = state.historyFiles || [];
+    const selBtn = $("selectHistoryBtn");
+    const delAllBtn = $("deleteAllHistoryBtn");
+    const selBar = $("historySelectBar");
+    if (selBtn) {
+      selBtn.classList.toggle("hidden", files.length === 0);
+      selBtn.textContent = state.historySelectMode ? "Cancel" : "Select";
+    }
+    if (delAllBtn) delAllBtn.classList.toggle("hidden", files.length === 0 || state.historySelectMode);
+    if (selBar) selBar.classList.toggle("hidden", !state.historySelectMode || files.length === 0);
+    if ($("historySelCount")) $("historySelCount").textContent = `${state.selectedHistoryIds.size} selected`;
+    if ($("historySelAllBtn")) $("historySelAllBtn").textContent = (state.selectedHistoryIds.size === files.length && files.length > 0) ? "None" : "All";
+    if ($("historyDeleteSelBtn")) $("historyDeleteSelBtn").disabled = state.selectedHistoryIds.size === 0;
+
+    if (!files.length) {
+      state.historySelectMode = false;
+      state.selectedHistoryIds.clear();
+      list.innerHTML = `<div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, X, or Spotify above.</div>`;
+      return;
+    }
+    list.innerHTML = "";
+    files.forEach((f) => {
+      const isSel = state.selectedHistoryIds.has(f.id);
+      const row = document.createElement("div");
+      row.className = "history-item history-row" + (isSel ? " selected" : "");
+      const dateStr = new Date((f.created_at || Date.now() / 1000) * 1000).toLocaleTimeString();
+      const ext = (f.ext || (f.filename || "").split(".").pop() || "file").toLowerCase();
+      row.innerHTML = `
+        <div class="history-info">
+          ${state.historySelectMode ? `<span class="history-check">${isSel ? "✓" : ""}</span>` : ""}
+          <span class="ext-badge">${ext}</span>
+          <div style="min-width:0">
+            <div class="history-name" title="${f.filename}">${f.filename}</div>
+            <div class="history-meta mono">${formatBytes(f.file_size || f.size_bytes)} · ${dateStr} · Sent to device</div>
+          </div>
+        </div>
+        <div class="history-actions">
+          <span class="status-badge done">Done</span>
+        </div>
+      `;
+      row.addEventListener("click", () => {
+        if (!state.historySelectMode) return;
+        if (state.selectedHistoryIds.has(f.id)) state.selectedHistoryIds.delete(f.id);
+        else state.selectedHistoryIds.add(f.id);
+        renderHistoryUI();
+      });
+      list.appendChild(row);
+    });
   }
 
   function initEvents() {
@@ -1308,14 +1630,14 @@
       const val = $("urlInput").value;
       $("clearUrlBtn").classList.toggle("hidden", !val);
       if (!val.trim()) { state.lastFetchedUrl = ""; return; }
-      // Works on mobile keyboards (Gboard/Samsung Keyboard/autofill) that fire `input` instead of `paste`
+      if (!state.autoLoadEnabled) return;
       scheduleAutoFetch(260);
     });
     $("urlInput").addEventListener("paste", () => {
-      scheduleAutoFetch(40);
+      if (state.autoLoadEnabled) scheduleAutoFetch(40);
     });
     $("urlInput").addEventListener("change", () => {
-      scheduleAutoFetch(60);
+      if (state.autoLoadEnabled) scheduleAutoFetch(60);
     });
     $("clearUrlBtn").addEventListener("click", () => {
       clearTimeout(autoFetchTimer);
@@ -1345,6 +1667,20 @@
     });
 
     $("loadPreviewBtn").addEventListener("click", enablePreviewPlayer);
+    $("previewQualityBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const menu = $("previewQualityMenu");
+      if (state.previewQualities.length <= 1) return;
+      const open = menu.classList.toggle("hidden");
+      $("previewQualityBtn").setAttribute("aria-expanded", String(!open));
+    });
+    document.addEventListener("click", () => {
+      const m = $("previewQualityMenu");
+      if (m && !m.classList.contains("hidden")) {
+        m.classList.add("hidden");
+        $("previewQualityBtn").setAttribute("aria-expanded", "false");
+      }
+    });
 
     // Custom Spotify mini-player controls
     const spAudioEl = $("spAudio");
@@ -1575,8 +1911,156 @@
     $("cancelJobBtn").addEventListener("click", async () => {
       if (state.activeJobId) await fetch(`/api/jobs/${state.activeJobId}/cancel`, { method: "POST" });
     });
-    $("refreshHistoryBtn").addEventListener("click", loadHistory);
+    $("clearQueueDoneBtn").addEventListener("click", () => {
+      state.queue = state.queue.filter((q) => !["done", "error", "cancelled"].includes(q.status));
+      renderQueueUI();
+      if (state.queue.length === 0) $("progressCard").classList.add("hidden");
+    });
     $("pageRefreshBtn").addEventListener("click", () => { window.location.reload(); });
+
+    // Recent Downloads multi-select & Delete All
+    $("selectHistoryBtn").addEventListener("click", () => {
+      state.historySelectMode = !state.historySelectMode;
+      if (!state.historySelectMode) state.selectedHistoryIds.clear();
+      renderHistoryUI();
+    });
+    $("historySelAllBtn").addEventListener("click", () => {
+      if (state.selectedHistoryIds.size === state.historyFiles.length) state.selectedHistoryIds.clear();
+      else state.selectedHistoryIds = new Set(state.historyFiles.map((f) => f.id));
+      renderHistoryUI();
+    });
+    $("historySelDoneBtn").addEventListener("click", () => {
+      state.historySelectMode = false;
+      state.selectedHistoryIds.clear();
+      renderHistoryUI();
+    });
+    $("historyDeleteSelBtn").addEventListener("click", async () => {
+      const ids = [...state.selectedHistoryIds];
+      if (!ids.length) return;
+      await fetch("/api/history", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) });
+      state.selectedHistoryIds.clear();
+      state.historySelectMode = false;
+      loadHistory();
+      showToast(`Removed ${ids.length} item(s).`);
+    });
+    $("deleteAllHistoryBtn").addEventListener("click", async () => {
+      if (!state.historyFiles.length) return;
+      await fetch("/api/history", { method: "DELETE" });
+      state.selectedHistoryIds.clear();
+      state.historySelectMode = false;
+      loadHistory();
+      showToast("Cleared recent downloads.");
+    });
+
+    // Exact H:M:S Timestamp Picker Modal
+    const openTimePicker = (target) => {
+      if (!state.video) return;
+      state.tpTarget = target;
+      const cur = target === "start" ? (state.startSec || 0) : (state.endSec || state.duration || 0);
+      $("tpModalTitle").textContent = target === "start" ? "Pick Start Time" : "Pick End Time";
+      $("tpModalSub").textContent = state.duration > 0 ? `Range: 0:00 – ${formatTime(state.duration)}` : "Enter exact timestamp";
+      $("tpHour").value = String(Math.floor(cur / 3600));
+      $("tpMin").value = String(Math.floor((cur % 3600) / 60));
+      $("tpSec").value = String(Math.floor(cur % 60));
+      $("timePickerModal").classList.remove("hidden");
+    };
+    const setTpWheels = (sec) => {
+      const s = Math.max(0, state.duration > 0 ? Math.min(state.duration, sec) : sec);
+      $("tpHour").value = String(Math.floor(s / 3600));
+      $("tpMin").value = String(Math.floor((s % 3600) / 60));
+      $("tpSec").value = String(Math.floor(s % 60));
+    };
+    $("pickStartBtn").addEventListener("click", () => openTimePicker("start"));
+    $("pickEndBtn").addEventListener("click", () => openTimePicker("end"));
+    $("tpZeroBtn").addEventListener("click", () => setTpWheels(0));
+    $("tpCurrentBtn").addEventListener("click", () => {
+      const t = getCurrentPreviewTime();
+      if (t !== null) setTpWheels(t);
+    });
+    $("tpEndBtn").addEventListener("click", () => setTpWheels(state.duration || 0));
+    $("tpCancelBtn").addEventListener("click", () => $("timePickerModal").classList.add("hidden"));
+    $("timePickerModal").addEventListener("click", (e) => {
+      if (e.target === $("timePickerModal")) $("timePickerModal").classList.add("hidden");
+    });
+    $("tpApplyBtn").addEventListener("click", () => {
+      const sec = (Number($("tpHour").value) || 0) * 3600 + (Number($("tpMin").value) || 0) * 60 + (Number($("tpSec").value) || 0);
+      const clamped = state.duration > 0 ? Math.max(0, Math.min(state.duration, sec)) : Math.max(0, sec);
+      if (state.tpTarget === "start") {
+        state.startSec = clamped;
+        if (state.duration > 0 && state.endSec <= state.startSec) state.endSec = state.duration;
+      } else {
+        state.endSec = Math.max(state.startSec + 1, clamped);
+      }
+      syncTrimUI();
+      if (state.usingHtml5Preview) $("html5Preview").currentTime = clamped;
+      else if (state.ytReady && state.ytPlayer) state.ytPlayer.seekTo(clamped, true);
+      $("timePickerModal").classList.add("hidden");
+    });
+
+    // Settings & Logs Modals
+    $("settingsBtn").addEventListener("click", () => {
+      applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+      $("setDefaultH264").checked = localStorage.getItem("clipfetch_default_h264") === "1";
+      $("setAutoLoad").checked = state.autoLoadEnabled;
+      $("setDesktopNotif").checked = state.desktopNotifEnabled;
+      $("settingsModal").classList.remove("hidden");
+    });
+    $("closeSettingsModal").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
+    $("settingsModal").addEventListener("click", (e) => {
+      if (e.target === $("settingsModal")) $("settingsModal").classList.add("hidden");
+    });
+    $("setThemeLight").addEventListener("click", () => applyTheme("light"));
+    $("setThemeDark").addEventListener("click", () => applyTheme("dark"));
+    $("setDefaultH264").addEventListener("change", (e) => {
+      localStorage.setItem("clipfetch_default_h264", e.target.checked ? "1" : "0");
+      $("compatibleMp4Toggle").checked = e.target.checked;
+      updateSummary();
+    });
+    $("setAutoLoad").addEventListener("change", (e) => {
+      state.autoLoadEnabled = e.target.checked;
+      localStorage.setItem("clipfetch_auto_load", e.target.checked ? "1" : "0");
+    });
+    $("setDesktopNotif").addEventListener("change", async (e) => {
+      state.desktopNotifEnabled = e.target.checked;
+      localStorage.setItem("clipfetch_desktop_notif", e.target.checked ? "1" : "0");
+      if (e.target.checked && "Notification" in window && Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch {}
+      }
+    });
+    $("setUpdateEngineBtn").addEventListener("click", async () => {
+      showToast("Updating yt-dlp engine…");
+      try {
+        const res = await fetch("/api/update-engine", { method: "POST" });
+        const d = await res.json();
+        showToast(d.message || (d.ok ? "Updated!" : "Update unavailable"));
+      } catch { showToast("Could not update engine."); }
+    });
+    $("setOpenCookiesBtn").addEventListener("click", () => {
+      $("settingsModal").classList.add("hidden");
+      $("cookiesBtn").click();
+    });
+    $("setViewLogsBtn").addEventListener("click", async () => {
+      $("logsModal").classList.remove("hidden");
+      $("logsBody").textContent = "Loading logs…";
+      try {
+        const res = await fetch("/api/logs");
+        const d = await res.json();
+        $("logsBody").textContent = d.logs || "No logs recorded yet.";
+      } catch { $("logsBody").textContent = "Could not load logs."; }
+    });
+    $("closeLogsModal").addEventListener("click", () => $("logsModal").classList.add("hidden"));
+    $("logsModal").addEventListener("click", (e) => {
+      if (e.target === $("logsModal")) $("logsModal").classList.add("hidden");
+    });
+    $("copyLogsBtn").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText($("logsBody").textContent); showToast("Logs copied."); }
+      catch { showToast("Select and copy manually."); }
+    });
+    $("clearLogsBtn").addEventListener("click", async () => {
+      await fetch("/api/logs", { method: "DELETE" });
+      $("logsBody").textContent = "No logs recorded yet.";
+      showToast("Logs cleared.");
+    });
 
     // Cookies modal
     $("cookiesBtn").addEventListener("click", async () => {

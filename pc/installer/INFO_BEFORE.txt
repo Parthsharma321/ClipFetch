@@ -1,0 +1,46 @@
+ClipFetch v2.1.0 — Multi-Platform Media Downloader
+Developed by Parth Sharma  |  MIT License (c) 2026
+============================================================
+
+Thank you for installing ClipFetch!
+
+ClipFetch is a fast, ad-free Windows desktop app for downloading
+videos, audio, reels, shorts, and photo posts right from your PC.
+
+
+SUPPORTED PLATFORMS
+  • YouTube      — Videos, Shorts, Music, Post images, Chapters, Live replays
+  • Instagram    — Reels, Videos, Photos, and Multi-item carousels
+  • Facebook     — Videos, Reels, Watch clips, and Photo posts
+  • X (Twitter)  — Videos, GIFs, Photos, and Threads
+  • Spotify      — Single tracks with accurate matching, artwork & ID3 tags
+
+
+WHAT'S NEW IN v2.1.0
+  • Exact file sizes shown in Format & Quality before downloading
+    across YouTube, Instagram, Facebook, X, and Spotify
+  • In-player quality selector button on the video preview
+    (supports both muxed and adaptive HD/4K video + synced audio)
+  • Improved setup wizard with full app details and quick-start guide
+  • All mobile parity features: Downloads queue, Smart AUTO CUT,
+    H:M:S timestamp picker, Settings, Light/Dark theme, and more
+
+
+WHAT THIS INSTALLER DOES
+  • Installs ClipFetch.exe into your chosen Programs folder
+  • Registers ClipFetch in Windows Settings > Apps > Installed apps
+  • Adds a Start Menu shortcut (and optional Desktop shortcut)
+  • Includes a clean uninstaller — removes only app files, never your downloads
+  • Runs locally on your computer with no accounts, ads, or tracking
+
+
+SYSTEM NOTES
+  • Windows 10 / 11 (64-bit) recommended; uses Edge WebView2 for the UI
+  • Optional: install ffmpeg on your Windows PATH for merging 1080p/4K
+    streams, MP3/FLAC/WAV audio conversion, GIF export, and exact trimming
+  • Because this open-source build is unsigned, Windows SmartScreen
+    may display a warning on first launch — click More info > Run anyway
+
+
+Source code & updates:
+  https://github.com/Parthsharma321/ClipFetch

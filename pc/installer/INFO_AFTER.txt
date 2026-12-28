@@ -1,0 +1,29 @@
+ClipFetch v2.1.0 is ready to use!
+============================================================
+
+QUICK START
+  1. Launch ClipFetch from the Start Menu or Desktop shortcut.
+  2. Copy and paste any supported link (YouTube, Instagram,
+     Facebook, X/Twitter, or Spotify) — it loads automatically.
+  3. Preview your video directly inside ClipFetch and use the
+     quality pill in the corner of the player to switch resolutions.
+  4. Optional: drag the Timestamp slider, click a Chapter chip,
+     or use Pick (H:M:S) to trim any exact segment.
+  5. Choose Video, Audio, or Photo format & quality (showing the
+     exact file size) and click Download.
+
+
+HELPFUL TIPS
+  • Open Settings (top-right gear icon) to switch Light / Dark
+    theme, toggle default H.264 compatibility, view live logs,
+    or update the built-in yt-dlp engine.
+  • For 1080p/4K merges, MP3/FLAC/WAV conversions, GIF export,
+    and frame-accurate cutting, make sure ffmpeg is on your PATH.
+  • Your downloaded files are saved to your chosen browser/system
+    Downloads folder and are never touched when updating ClipFetch.
+
+
+DEVELOPER & SUPPORT
+  Developer : Parth Sharma
+  License   : MIT License (c) 2026
+  GitHub    : https://github.com/Parthsharma321/ClipFetch
