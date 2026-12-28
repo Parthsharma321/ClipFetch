@@ -1,48 +1,266 @@
-# ClipFetch — Localhost Multi-Platform Media Downloader
+<div align="center">
 
-A fast localhost web app built with **FastAPI**, **yt-dlp**, **gallery-dl**, **FFmpeg**, **Pillow**, **mutagen**, and **Deno** for downloading **videos, audio, songs, and photos** from **YouTube, Instagram, Facebook, X (Twitter), and Spotify** in any format — plus frame-accurate timestamp trimming and direct auto-download straight to your device.
+# ClipFetch
 
-## Supported Platforms
+**Multi-Platform Media Downloader — PC Desktop App, Localhost Web App & 100% Standalone Android APK**
 
-- **YouTube** — Videos, Shorts, Music, Chapters, Video+Audio, Audio-Only, Raw Streams
-- **Instagram** — Reels, Video Posts, Photos & Multi-Image Carousels *(optional cookies supported for login-gated posts)*
-- **Facebook** — Videos, Reels, `fb.watch`, Watch Posts & Photo Posts *(optional cookies supported)*
-- **X (Twitter)** — Videos, GIFs, Photos & Multi-Photo Posts (uses `yt-dlp` + FxTwitter API fallback for full-resolution photos)
-- **Spotify** — Single track links (`open.spotify.com/track/...`, `spotify.link/...`) matched automatically to audio with embedded **title, artist, year & HD album cover art**
+Download videos, audio, songs, reels, shorts, and photo carousels from **YouTube, Instagram, Facebook, X (Twitter), and Spotify** in any format with timestamp trimming, chapters, live previews, and accurate file sizes.
 
-## Formats
+![Version](https://img.shields.io/badge/Android-v3.6.5-FF4747?style=for-the-badge&logo=android&logoColor=white)
+![PC](https://img.shields.io/badge/PC%20Desktop-Windows%20.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white)
+![Web](https://img.shields.io/badge/Web%20Engine-FastAPI%20%2B%20yt--dlp-009688?style=for-the-badge&logo=fastapi&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)
 
-- **Video:** `MP4`, `MKV`, `WebM`, `MOV`, `AVI`, `GIF` (palette-optimized with adjustable FPS & width), quality selector (`Best`, `4K` → `144p`), and optional H.264/AAC MP4 compatibility
-- **Audio Only:** `MP3`, `M4A`, `WAV`, `FLAC`, `OGG`, `OPUS`, `AAC` with bitrates `320 / 256 / 192 / 128 / 96 / 48 kbps` — plus **Direct (no re-encode)** for native `M4A` & `OPUS`
-- **Photos:** `Original`, `JPG`, `PNG`, `WebP`, `BMP`, `TIFF` with adjustable JPG/WebP quality (`50–100%`), selectable multi-photo gallery, and optional `.ZIP` bundling
-- **Raw Formats:** Pick any raw `yt-dlp` format ID or combine streams (e.g., `137+140`)
+**Developed by Parth Sharma** · *© 2026 Parth Sharma · MIT License*
 
-## Running the App
+---
 
-Double-click **`start.bat`**, or run in PowerShell:
+[Downloads](#-ready-to-download-builds) •
+[Supported Platforms](#-supported-platforms--formats) •
+[PC Architecture](#-pc-build-structure--architecture) •
+[Android Architecture](#-android-build-structure--architecture) •
+[Development Timeline & Fixes](#-serial-version-history--every-problem--fix) •
+[Build Locally](#-building-locally)
 
+</div>
+
+---
+
+## 📦 Ready-to-Download Builds
+
+Precompiled builds are organized into separate folders directly in `main`:
+
+| Platform | Folder | Build File | Size | Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v3.6.5-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v3.6.5-app-arm64-v8a-release.apk) | `59.5 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
+| **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v3.6.5-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v3.6.5-app-armeabi-v7a-release.apk) | `53.1 MB` | For older 32-bit Android devices |
+| **Windows PC (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.0 MB` | Standalone windowed GUI executable *(zero console popups)* |
+
+> **Universal APK Note:** The combined `ClipFetch-v3.6.5-app-universal-release.apk` (`198.1 MB`) exceeds GitHub's `100 MB` per-file repository limit, so it is excluded from `main`. Both architecture APKs above are included in [`builds/android/`](./builds/android/), and the universal APK can be uploaded via **GitHub Releases** whenever built locally. See [`builds/android/README.md`](./builds/android/README.md) and [`builds/pc/README.md`](./builds/pc/README.md) for SHA-256 checksums.
+
+---
+
+## 🌐 Supported Platforms & Formats
+
+| Platform | Supported Media | Preview Engine | Special Features |
+| :--- | :--- | :--- | :--- |
+| **YouTube** | Videos, Shorts, Music, Post-live streams, Community Posts | Adaptive `ExoPlayer` + direct locked-down `youtube-nocookie.com/embed/` | Chapters strip (click/tap to select clip), description-timestamp fallback, `4K → 144p`, raw format IDs |
+| **Instagram** | Reels, Video Posts, Single Photos & Multi-Image Carousels | Aspect-ratio matched `ExoPlayer` + swipeable Photo Lightbox | Fast parallel `Googlebot/2.1` + desktop HTML + DASH manifest parser (`~2.9s`), auto mobile-safe H.264 for short VP9 Reels |
+| **Facebook** | Videos, Reels, `fb.watch`, Watch Posts & Photo Posts | `ExoPlayer` + Photo Lightbox | Optional cookies support for login-gated posts |
+| **X (Twitter)** | Videos, GIFs, Photos & Multi-Photo Posts | `ExoPlayer` + Photo Lightbox | `FxTwitter` API fast extractor with full `WxH` variant dimensions + `yt-dlp` fallback |
+| **Spotify** | Track links (`open.spotify.com/track/...`, `spotify.link/...`) | Custom dark Spotify mini-player with 30s preview & gradient vector play button | Matches full audio with embedded **title, artist, year & HD album cover art** |
+
+### Export Formats
+
+| Category | Formats | Options & Controls |
+| :--- | :--- | :--- |
+| **Video** | `MP4`, `MKV`, `WebM`, `MOV`, `AVI`, `GIF` | `Best`, `4K`, `1440p`, `1080p`, `720p`, `480p`, `360p`, `240p`, `144p` · **Universal H.264 / AAC** toggle · Palette-optimized GIF (FPS & width sliders) |
+| **Audio Only** | `MP3`, `M4A`, `WAV`, `FLAC`, `OGG`, `OPUS`, `AAC` | `320`, `256`, `192`, `128`, `96`, `48 kbps` · **Direct (no re-encode)** for native `M4A` & `OPUS` |
+| **Photos** | `Original`, `JPG`, `PNG`, `WebP` *(+ `BMP`, `TIFF` on PC)* | Multi-photo selector, uniform square grid, fullscreen lightbox, JPG/WebP quality (`50–100%`), optional `.ZIP` bundle |
+| **Raw Formats** | Any stream ID (`e.g. 137+140`) | Filter by `All`, `Video+Audio`, `Video`, `Audio` with codec, bitrate, protocol & exact byte sizes |
+
+---
+
+## 💻 PC Build Structure & Architecture
+
+The PC version evolved from a **FastAPI localhost web server** into a **standalone PyInstaller desktop executable** using Edge WebView2 (`pywebview`), supporting both direct browser downloads and phone access over Wi-Fi or Tailscale.
+
+```mermaid
+flowchart LR
+    UI["Browser / pywebview Window<br/>(static/index.html, app.js, styles.css)"] <--> API["FastAPI Backend<br/>(app.py)"]
+    Launcher["desktop.py<br/>(Free port + No-Console patch)"] --> API
+    API --> YTDLP["yt-dlp + Deno<br/>(Videos, Audio, Chapters, YT Posts)"]
+    API --> GDL["gallery-dl + FxTwitter<br/>(IG / FB / X Photos & Carousels)"]
+    API --> FFM["FFmpeg / ffprobe<br/>(Trim, Merge, GIF, Audio Transcode)"]
+    API --> META["Pillow + mutagen<br/>(Image Convert, ZIP, ID3/Cover Art)"]
+    API --> STREAM["Direct Browser Stream<br/>(... By ClipFetch.<ext>)"]
+```
+
+### PC Directory Layout
+
+```text
+ClipFetch/
+├── app.py                   # Core FastAPI backend, extractors, streaming downloads, FFmpeg trim & progress SSE
+├── desktop.py               # Native desktop launcher (pywebview + free port + Windows CREATE_NO_WINDOW patch)
+├── ClipFetch.spec           # PyInstaller single-file GUI bundle configuration (console=False)
+├── version_info.txt         # Windows EXE file metadata (Developer: Parth Sharma, MIT License)
+├── requirements.txt         # Python dependencies
+├── start.bat / start.ps1    # Launch localhost web app (http://127.0.0.1:8000)
+├── start-fast-wifi.*        # Share over same Wi-Fi / hotspot (~2 ms latency)
+├── start-tailscale.*        # Private encrypted access anywhere via Tailscale
+├── static/
+│   ├── index.html           # Full-width responsive UI, Timestamp Range, Chapters strip, Format & Quality cards
+│   ├── app.js               # Auto-load paste, real-time sizes, HTML5 preview, photo carousel & lightbox
+│   ├── styles.css           # Dark / Light responsive theme styling
+│   ├── manifest.json        # PWA manifest & mobile icons
+│   └── favicon.* / icon-*   # ClipFetch logo assets
+└── builds/pc/
+    └── ClipFetch.exe        # Packaged Windows x64 GUI executable (33.0 MB)
+```
+
+### Key PC Capabilities
+- **Direct device download** (no leftover copies in server folder), every file cleanly suffixed with **`By ClipFetch`**
+- **Zero Windows console popups**: `desktop.py` monkey-patches `subprocess.Popen.__init__` to inject `CREATE_NO_WINDOW` and `SW_HIDE` for every `ffmpeg`, `ffprobe`, `deno`, and `yt-dlp` call
+- **Safe stdio in GUI builds**: redirects `None` `stdout`/`stderr` to `%LOCALAPPDATA%\ClipFetch\clipfetch.log` so `uvicorn` never crashes when `console=False`
+- **Optional cookies modal** for login-gated Instagram/Facebook posts (stored locally in `.auth/`, git-ignored)
+
+---
+
+## 📱 Android Build Structure & Architecture
+
+The Android app (`com.parthsharma.clipfetch`) is a **100% standalone offline Kotlin application** — no PC, cloud backend, or external server needed. It embeds Python, `yt-dlp`, `FFmpeg`, `Media3 ExoPlayer`, and a custom parallel HTTP Range downloader directly inside the APK.
+
+```mermaid
+flowchart TD
+    UI["MainActivity.kt<br/>(In-place Dark/Light Theme, Queue, Trim, Chapters, Settings)"] --> EXT["MediaExtractors.kt<br/>(YT Innertube, IG Googlebot/DASH, FxTwitter, Spotify)"]
+    EXT -->|Fallback / Full Info| YT["ClipFetchApp.kt<br/>(youtubedl-android + QuickJS Bypass)"]
+    UI --> PREVIEW["Preview Layer<br/>(ExoPlayer + Direct youtube-nocookie Embed)"]
+    UI --> DL{"Download Router"}
+    DL -->|Non-YT Direct HTTPS| FAST["FastDownloader.kt<br/>(4x Parallel Range + Byte Pause/Resume)"]
+    DL -->|Non-YT Trim / IG H.264| FFM["FastFFmpeg.kt<br/>(Direct libffmpeg Stream-Copy & Superfast H.264)"]
+    DL -->|YT / Audio / Fallback| YT
+    FAST & FFM & YT --> OUT["Downloads/ClipFetch/<br/>+ MediaStore Scan + Live % Notification"]
+```
+
+### Android Directory Layout
+
+```text
+android/
+├── build.gradle.kts
+├── gradle.properties
+├── settings.gradle.kts
+└── app/
+    ├── build.gradle.kts     # versionCode = 28, versionName = "3.6.5", ABI splits (arm64-v8a, armeabi-v7a, universal)
+    ├── proguard-rules.pro   # R8 disabled for safe reflection with youtubedl-android/Jackson
+    └── src/main/
+        ├── AndroidManifest.xml          # Share intent (SEND text/plain), uiMode configChanges, FileProvider
+        ├── java/com/parthsharma/clipfetch/
+        │   ├── ClipFetchApp.kt          # Background engine init (low priority), QuickJS bypass, ring-buffer logs
+        │   ├── MainActivity.kt          # Full UI, queue, in-place theming, ExoPlayer/WebView, trim, notifications
+        │   ├── MediaExtractors.kt       # Fast extractors: YT Innertube, IG Googlebot+DASH, FxTwitter, Spotify, Chapters
+        │   ├── FastDownloader.kt        # 4x parallel Range HTTPS downloader with pause/resume & live speed
+        │   └── FastFFmpeg.kt            # Direct FFmpeg trim, mux & compact H.264 mobile-safe transcoding
+        └── res/
+            ├── layout/
+            │   ├── activity_main.xml        # Main screen, Spotify card, Timestamp Range, Chapters, Format, Queue
+            │   ├── custom_player_controls.xml # ExoPlayer HUD (5s skip, Quality pill, Mute, Fullscreen)
+            │   ├── dialog_settings.xml      # Light|Dark segmented pill, H.264 default, cleanup, engine update, logs
+            │   ├── dialog_logs.xml          # In-app diagnostic log viewer (Copy / Clear)
+            │   ├── dialog_time_picker.xml   # Exact H:M:S wheel picker (0:00 / Current / End presets)
+            │   ├── dialog_lightbox.xml      # Fullscreen photo carousel viewer
+            │   └── dialog_video_fullscreen.xml # Orientation-aware video fullscreen player
+            ├── drawable/                # Theme-aware cards, pills, Spotify controls, glass play button, vector icons
+            ├── anim/                    # Fluid PathInterpolator dialog enter/exit transitions
+            ├── values/ & values-night/  # Classic Light & Obsidian Dark color palettes and themes
+            └── values-v31/ & values-night-v31/ # Android 12/13 instant launch splash handoff
+```
+
+### Android Stack
+| Component | Library / Tool | Purpose |
+| :--- | :--- | :--- |
+| Language & UI | Kotlin · Material Components | Native UI with in-place Dark/Light theming (zero reload) |
+| Offline Engine | `youtubedl-android:0.18.1` + embedded `FFmpeg` | Standalone extraction, merging, trimming & audio encoding |
+| Video Preview | `Media3 ExoPlayer 1.5.1` + locked `WebView` | Hardware-accelerated playback + direct YouTube embed fallback |
+| Image Loading | `Coil` | Smooth thumbnail, cover art & carousel photo loading |
+| Notifications | `NotificationCompat` (`IMPORTANCE_LOW`) | Silent live `%`, speed & progress bar in notification shade |
+
+---
+
+## 🛠️ Serial Version History — Every Problem & Fix
+
+Everything built across both **PC** and **Android**, recorded in exact chronological order with the problem encountered, root cause, and fix applied.
+
+### Part A — PC Web App & Desktop Executable
+
+| Step / Commit | Feature / Problem | Root Cause | Fix Applied |
+| :--- | :--- | :--- | :--- |
+| **PC `v1.0`** (`dc9f9d9`) | Built localhost YouTube downloader with format & timestamp selection | Needed fast browser-based UI with accurate trimming | Created **FastAPI + yt-dlp + FFmpeg** app (`app.py`, `static/`) with dark UI, `MP4/MKV/WebM/MOV/AVI/GIF`, `Audio Only` (`320→48 kbps`), direct `M4A/OPUS`, and raw format IDs |
+| **PC `v1.1`** | Side spaces empty on wide monitors; MP4 converted to MP3 instead of direct audio; missing file sizes | Fixed container width; audio forced re-encoding; no per-format size lookup | Expanded fluid full-width responsive layout; downloaded native audio streams directly; added `48 kbps` bitrate; displayed live exact format size beside `Full video` |
+| **PC `v1.2`** | Multi-platform expansion + phone access | Users wanted IG/FB/X/Spotify & mobile access | Added **Instagram, Facebook, X (Twitter), and Spotify** (custom 30s preview mini-player + HD album art/tags); added `start-fast-wifi.*` & `start-tailscale.*` scripts for LAN/remote phone access |
+| **PC `v1.3`** | Slow mobile downloads; premature `"Downloaded"` badge; `"Video by "` filename prefix; IG preview/trim broken | Buffering on server disk before sending; wrong preview stream selection; extra photo tab shown on videos | Streamed directly to device (no `downloads/` copy), renamed files to `<title> By ClipFetch.<ext>`, auto-loaded pasted links, hid Photos tab on videos, selected combined video+audio preview stream |
+| **PC `v1.4`** (`4b9c108`) | Mismatched file sizes (`74.2 MB` shown vs `35.7 MB` downloaded); YT Community Posts failed (`tab` error) | Format selector picked different codec/stream than size estimator; `yt-dlp` treated YT post URLs as channel tabs | Aligned exact format ID matching between size estimator and downloader; added dedicated **YouTube, Facebook & X post** photo extraction + aspect-ratio photo preview |
+| **PC `v1.5`** (`596b75a`) | Photos cropped in preview; uneven multi-photo grid | Fixed aspect container cut portrait/tall photos | Added **fullscreen photo lightbox**, **multi-photo carousel slider**, uncropped original-ratio previews, and uniform square grid in Format & Quality |
+| **PC `v1.6`** (`708c2e6`) | Trimmed video animation stuck at `12%` then kept spinning after download finished | Indeterminate/stale progress state from FFmpeg trim wasn't parsed in real time | Added real FFmpeg trim progress parsing + top-right **Refresh** button; packaged standalone Windows GUI `.exe` via **PyInstaller + pywebview** with **Parth Sharma / MIT License** metadata |
+| **PC `v1.7`** (`a282d77`) | Clicking any button flashed a PowerShell window for 1–2ms; downloads kept a console popup open | Child `subprocess.Popen` calls (`ffmpeg`, `ffprobe`, `deno`) inherited visible Windows console flags | Monkey-patched `subprocess.Popen.__init__` in `desktop.py` with `CREATE_NO_WINDOW` and `SW_HIDE`, plus safe file-backed `stdout`/`stderr` redirect for `uvicorn` |
+
+---
+
+### Part B — Standalone Android App (`v1.0` → `v3.6.5`)
+
+| Version | Problem Faced | Root Cause | Fix Applied |
+| :--- | :--- | :--- | :--- |
+| **`v1.0–v2.0`** (`5941b92`, `5fc1e03`) | GitHub Actions APK crashed immediately on tap | Missing native packaging & R8 stripping `youtubedl-android` / Jackson reflection classes | Built **locally on Windows** (JDK 17 + SDK 35 + Gradle 8.10.2), enabled `useLegacyPackaging = true`, disabled R8 (`isMinifyEnabled = false`), added crash-log capture & `SEND` Share intent |
+| **`v2.1–v2.8`** | Missing raw formats, stuck Cancel button, slow fetches, broken video previews, black paused frames, YT embed loophole/ads, portrait fullscreen flipping sideways | Slow `yt-dlp` fallback for everything; ad hosts & external navigation unblocked in WebView; unoptimized orientation lock | Added Raw Formats tab, Pause/Resume + speed readout + auto-hide Cancel, Share/Delete in Recent Downloads, aspect-ratio `ExoPlayer` preview, ad-host blocking & embed URL lock, portrait/landscape orientation detection |
+| **`v2.9–v3.0.1`** | YouTube fetch/download hung **~90s** before starting; Arabic auto-dubbed audio picked (`140-0`) | `youtubedl-android:0.18.1` force-appended `--js-runtimes quickjs:.../libqjs.so`, hanging Cortex-A55 CPUs for `74–90s` | Reflected `YoutubeDL.quickJsPath` to a dummy path in `ClipFetchApp.executeYtDlpFast()` (**`93.9s → 19.7s`**, peak **`4.59 MiB/s`**); prioritized `original` / `default` audio tracks over `dubbed` |
+| **`v3.1.0–v3.1.1`** | Instagram `/share/` fetch took **`24.3s`**; inaccurate IG/X/FB sizes; missing in-player quality picker & download queue | Chrome UA hit IG login wall instead of bot metadata; unprobed `HEAD` sizes; single-task downloader | Switched IG redirect UA to **`Googlebot/2.1`** (**`24.3s → 2.9s`**, 8.4× faster!); parsed ISO-8601 `PT...S` duration & FxTwitter `WxH`; probed HTTPS `HEAD`/`Range` sizes (**`8.48 MB` pill vs `8.50 MB` file**); added `btnPlayerQuality` selector pill + sequential **Download Queue** |
+| **`v3.2.0–v3.2.1`** | IG only showed `720p`; H.264 transcode bloated `8.5 MB → 45.6 MB`; `4K AV1 [0-17]` trim took `2m 42s`; square videos rotated landscape; queue header cluttered | Missing IG DASH manifest; `-preset ultrafast -crf 22` blew up bitrate; forcing re-encode on 4K AV1; strict `height > width` check | Parallel `Googlebot` + Chrome HTML + `parseIgDashManifest()` (**`Best`→`240p`** + `avc1`/`vp09`); tuned `-preset superfast -crf 25 -maxrate 2600k -bufsize 5200k` (**`45 MB → 12.1 MB`**); kept instant `-c copy` for 4K/AV1 (`15s`); fixed portrait/square (`h >= w`); renamed to `Downloads`; added `Select` multi-delete & `Delete All` |
+| **`v3.2.2–v3.2.3`** | `Universal H.264 / AAC` toggle showed identical sizes across qualities | OFF branch still scored `avc1 (2) > av01 (1)` | Flipped OFF comparator to `av01 (3) > vp9 (2) > avc1 (1)` (verified on `1080p`: ON=`252.9 MB H.264` vs OFF=`135.6 MB AV1`) |
+| **`v3.3.0`** | Pause/Resume restarted at `0%`; leftover `.part` files; H.264 defaulted ON; no Settings/Logs/Theme; `"no PC needed"` label | `--force-overwrites` wiped partial bytes on Resume | Persisted `task.activeStem` + `--continue --no-overwrites` on Resume; auto-clean `.part`/`.ytdl` (`cleanTempPartFiles()`); defaulted H.264 `OFF`; added **animated launch splash**, top-right **Settings** (Dark/Light theme, H.264 default, Auto-load, Storage summary, Clean temp, Update `yt-dlp`, **Check Logs**, About/MIT License) |
+| **`v3.4.0`** | Cancelling task #1 wiped `Pause`/`Cancel` buttons on task #2; choppy animations; laggy IG VP9 playback on `SM-A127F` | Unscoped `finally` block cleared new active task's controls; Exynos 850 lacks VP9/AV1 HW decoder | Guarded `execute*Task` `catch`/`finally` with `activeTask?.id == task.id`; forced `progressActionsRow` visible for active/paused queue; auto-preferred native `avc1` on IG & auto-transcoded short VP9 Reels (`≤ 120s`); switched to fluid `PathInterpolator(0.22f, 1f, 0.36f, 1f)` animations |
+| **`v3.5.0`** | YouTube long video preview went black & died after seeking 2–3 min; floating trim slider showed raw seconds (`1321.91`); manual re-encode toggle | Nested `<iframe>` + `loadDataWithBaseURL` + synchronous `oldWv.destroy()` logged `cr_AwContents: destroyed WebView`; unformatted `RangeSlider` labels | Switched to **direct `youtube-nocookie.com/embed/` `loadUrl()`** in a single `WebView` with mobile Chrome UA, ad blocking & JS time-sync (verified live seeking `0:00 → 7:46 → 8:37`, zero black screen!); added `MM:SS` `setLabelFormatter`; made **`AUTO CUT`** automatic (`≤ 45s` `≤ 1080p` H.264 = accurate re-encode, longer/4K/AV1/VP9 = instant `-c copy`); upgraded to **PC-style Timestamp Range** card |
+| **`v3.6.0`** | Theme toggle refreshed entire page; Android 12/13 showed duplicate static OS logo; large YT downloads hit `quickjs` hang; long trims stuck on `"Preparing fast download…"`; bottom black strip on YT embed | `setDefaultNightMode()` recreated Activity; OS splash showed icon before custom overlay; aggressive `16` chunks triggered HTTP 403 → bogus QuickJS retry; `mediaFrame minHeight="200dp"` (`400px`) > `16:9` embed (`355px`) | Added `uiMode` to `configChanges` + **`applyThemeInPlace()`** (zero reload!); added **Classic Light Theme**; skipped QuickJS retry mid-download + tuned `6` chunks / `10M` chunk size / `ffmpeg_i:-reconnect`; parsed live FFmpeg `time=HH:MM:SS` progress; added **`Pick` exact `H:M:S` wheel dialog**; set `minHeight="0dp"` + exact `16:9` inner-width embed sizing & hid overlapping `YOUTUBE` badge |
+| **`v3.6.1`** | Summary box & `AUTO CUT` bar stayed dark on Light toggle; faint status icons in Settings/Logs; failed YT fetch masked as `1 photo` | `applyThemeInPlace` missed `txtSummary` & `badgeAutoCut.parent`; `--ignore-no-formats-error` + photo fallback ran on YT | Explicitly re-skinned `txtSummary`, `badgeAutoCut`, and green badges; applied `WindowInsetsControllerCompat` dark status-bar icons on Light dialogs; disabled `--ignore-no-formats-error` & photo fallback for YouTube watch links |
+| **`v3.6.2`** | Chapters strip missing on mobile YT videos; no download notification %; Light theme reverted to Dark on relaunch | `extractYoutubeFast()` ignored `shortDescription` chapters; no `NotificationChannel`; `onCreate()` skipped `applyThemeInPlace()` & `.apply()` was async | Added `parseChaptersFromDescription()` for both Innertube & `yt-dlp` fallback, styled **bold red timestamp** PC-style pills with scrollbar; added silent **`clipfetch_downloads` notification channel** showing live `%`, speed & progress bar; called `applyThemeInPlace(..., animateFade = false)` in `onCreate()` + synchronous `.commit()` |
+| **`v3.6.3`** | Settings still said `"Dark theme"` when Light was on; video title stayed white-on-white in Light; 4–5s black delay before splash; red circle behind ExoPlayer play button | Static switch label; `recolorTextRecursive` skipped `previewCard && isWebPreviewActive`; heavy engine init starved UI thread; `bg_ctrl_circle.xml` used `#CCFF4747` | Replaced switch with clear **`Light \| Dark`** segmented pill + dynamic heading & soft dividers; fixed `txtTitle`/`txtMeta` recoloring; delayed `clipfetch-engine-init` (`450ms`, `MIN_PRIORITY`) & started logo visible immediately (`1080ms`); changed play button circle to translucent `#80000000` |
+| **`v3.6.4`** | VLC displayed `"unknown"` / code name; `Open with` hid `Just once` & `Always`; ugly emoji Spotify play button | Opaque `FileProvider` URI without `MediaStore` lookup; `Intent.createChooser()` strips `Just once`/`Always`; Unicode `"▶"`/`"⏸"` `TextView` | Resolved real **`MediaStore` URI** + `EXTRA_TITLE`/`title` extras; launched `Intent.ACTION_VIEW` directly for native **`Just once` / `Always`** sheet; redesigned Spotify button as `ImageButton` with gradient green ripple circle (`bg_sp_play_circle.xml`) & vector `ic_play`/`ic_pause` |
+| **`v3.6.5`** *(Current)* | Recent Downloads Select bar & dots stayed dark in Light; white `spControls` inside dark Spotify card; blank 2–3s dark screen before splash | Un-themed `historySelectBar` & hardcoded `#12151C` dots; `spControls` reused Light `bg_input`; `ic_splash_blank` showed blank OS rectangle on dark-mode phones | Re-skinned `historySelectBar` & replaced dots with `p.surface` + soft rings; created dedicated dark-glass `bg_sp_controls.xml`; restored `@mipmap/ic_launcher_round` in `values-v31`/`values-night-v31` with `splashScreen.setOnExitAnimationListener { it.remove() }` for instant `t = 0ms` logo handoff |
+
+---
+
+## 🔧 Hardware & Codec Notes
+
+Tested live on a **Samsung Galaxy A12s (`SM-A127F`, Exynos 850, Android 13 / SDK 33, `arm64-v8a`)**:
+- Hardware decoders via `dumpsys media.player`: **`OMX.Exynos.avc.dec` (H.264)**, `OMX.Exynos.hevc.dec`, `OMX.Exynos.vp8.dec`, `OMX.Exynos.mpeg4.dec` — **no VP9 or AV1 hardware decoder**.
+- Because of this, ClipFetch offers **Universal H.264 / AAC** (`OFF` by default for smaller native AV1/VP9 downloads on modern phones; toggle `ON` for buttery playback on older hardware), prefers native `avc1` on Instagram, and auto-transcodes short VP9-only Reels (`≤ 120s`) using compact `-preset superfast -crf 25 -maxrate 2600k -bufsize 5200k`.
+
+---
+
+## 🚀 Building Locally
+
+### Run PC Web App
 ```powershell
+# Localhost (http://127.0.0.1:8000)
 .\start.ps1
+
+# Share on same Wi-Fi / Hotspot
+.\start-fast-wifi.ps1
+
+# Private remote access via Tailscale
+.\start-tailscale.ps1
 ```
 
-Then open **http://127.0.0.1:8000** in your browser.
-
-## Access From Your Phone
-
-### Option A: Same Wi-Fi / Hotspot (Fastest — `~2 ms` latency)
-Double-click **`start-fast-wifi.bat`** (or run `.\start-fast-wifi.ps1`) and open the printed `http://<lan-ip>:8000` URL on your phone.
-
-### Option B: Remote Access Anywhere (Tailscale — Private & Free)
-1. Install **Tailscale** on your phone (Android/iOS) and sign in with the **same account** you use on this PC.
-2. Double-click **`start-tailscale.bat`** (or run `.\start-tailscale.ps1`).
-3. Open the printed **`http://<pc-name>.<tailnet>.ts.net:8000`** URL on your phone from anywhere — only devices logged into your Tailscale account can access it.
-
-## Optional Cookies (for Instagram / Facebook / Private Posts)
-
-Some Instagram and Facebook posts require login. Click **Cookies** in the top bar to select a browser (`Firefox` works best on Windows) or upload/paste a Netscape `cookies.txt` file (stored locally in `.auth/`).
-
-## Keeping Extractors Up to Date
-
+### Build PC Desktop `.exe` (Windows / Linux)
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -U "yt-dlp[default]" gallery-dl
+.\.venv\Scripts\python.exe -m pip install -U pyinstaller pywebview "yt-dlp[default]" gallery-dl
+.\.venv\Scripts\pyinstaller.exe ClipFetch.spec --noconfirm
+# Output: dist\ClipFetch.exe
 ```
+
+### Build Android APKs Locally (Windows, JDK 17 + Android SDK 35 + Gradle 8.10.2)
+```powershell
+$env:JAVA_HOME = "C:\Android\jdk\jdk-17.0.21.1+2"
+$env:ANDROID_HOME = "C:\Android"
+Set-Location ".\android"
+& "C:\Android\gradle\gradle-8.10.2\bin\gradle.bat" assembleRelease --no-daemon
+# Outputs in android\app\build\outputs\apk\release\
+#   app-arm64-v8a-release.apk
+#   app-armeabi-v7a-release.apk
+#   app-universal-release.apk
+```
+
+### Optional Cookies (PC Web / Desktop)
+Click **Cookies** in the top bar to select a browser (`Firefox` works best on Windows) or paste/upload a Netscape `cookies.txt` file (stored locally in `.auth/` — never committed to git).
+
+### Keeping Extractors Up to Date
+- **PC:** `.\.venv\Scripts\python.exe -m pip install -U "yt-dlp[default]" gallery-dl`
+- **Android:** Open **Settings → Update yt-dlp Engine**
+
+---
+
+<div align="center">
+
+**MIT License** · Copyright © 2026 **Parth Sharma**
+
+See [`LICENSE`](./LICENSE) for full terms.
+
+</div>

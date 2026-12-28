@@ -4,7 +4,14 @@
         <item name="colorPrimaryVariant">@color/cf_accent</item>
         <item name="colorOnPrimary">@android:color/white</item>
         <item name="android:windowBackground">@color/cf_bg</item>
-        <item name="android:statusBarColor">@color/cf_bg</item>
+        <item name="android:statusBarColor">@color/cf_surface</item>
         <item name="android:navigationBarColor">@color/cf_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="ClipFetchDialogAnim">
+        <item name="android:windowEnterAnimation">@anim/cf_dialog_in</item>
+        <item name="android:windowExitAnimation">@anim/cf_dialog_out</item>
     </style>
 </resources>

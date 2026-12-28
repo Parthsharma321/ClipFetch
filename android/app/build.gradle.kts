@@ -11,8 +11,8 @@ android {
         applicationId = "com.parthsharma.clipfetch"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 28
+        versionName = "3.6.5"
 
         buildConfigField("String", "APP_AUTHOR", "\"Parth Sharma\"")
         buildConfigField("String", "APP_LICENSE", "\"MIT License © 2026 Parth Sharma\"")
@@ -40,8 +40,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Disable R8 shrinking so youtubedl-android, Jackson, reflection, and native wrappers never crash on launch
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -77,4 +78,9 @@ dependencies {
 
     // Lightweight async image loading for thumbnails & album art
     implementation("io.coil-kt:coil:2.7.0")
+
+    // Hardware-accelerated in-app Video+Audio preview player (MP4, WebM, HLS)
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
 }

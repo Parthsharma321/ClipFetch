@@ -1,0 +1,22 @@
+<resources>
+    <style name="Theme.ClipFetch" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/cf_accent</item>
+        <item name="colorPrimaryVariant">@color/cf_accent</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+        <item name="android:windowBackground">@color/cf_bg</item>
+        <item name="android:statusBarColor">@color/cf_surface</item>
+        <item name="android:navigationBarColor">@color/cf_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <!-- Show crisp logo instantly at t=0ms with zero blank screen before custom splash handoff -->
+        <item name="android:windowSplashScreenBackground">@color/cf_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_round</item>
+        <item name="android:windowSplashScreenAnimationDuration">100</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+    </style>
+
+    <style name="ClipFetchDialogAnim">
+        <item name="android:windowEnterAnimation">@anim/cf_dialog_in</item>
+        <item name="android:windowExitAnimation">@anim/cf_dialog_out</item>
+    </style>
+</resources>

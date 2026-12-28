@@ -17,6 +17,12 @@ downloads/
 dist/
 build/
 
+# Android local build files
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+
 # OS / editor clutter
 .DS_Store
 Thumbs.db
