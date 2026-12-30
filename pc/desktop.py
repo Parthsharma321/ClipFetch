@@ -14,7 +14,7 @@ import time
 import webbrowser
 
 APP_NAME = "ClipFetch"
-APP_VERSION = "2.1.0"
+APP_VERSION = "3.0.0"
 APP_AUTHOR = "Parth Sharma"
 APP_URL_HOST = "127.0.0.1"
 

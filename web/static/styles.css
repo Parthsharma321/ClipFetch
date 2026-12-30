@@ -1670,3 +1670,61 @@ video.yt-player-mount {
 }
 .preview-quality-opt:hover { background: rgba(255, 255, 255, 0.1); }
 .preview-quality-opt.active { background: rgba(255, 71, 71, 0.22); color: #ff7b7b; }
+
+/* --- ClipFetch PC v3.0.0: Snapchat, TikTok, Stories & VPN Control --- */
+.plat-dot.sc::before { background: #facc15; }
+.plat-dot.tt::before { background: #00f2ea; }
+
+.vpn-top-btn { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+.vpn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted, #8892a0); display: inline-block; }
+.vpn-top-btn.active .vpn-dot { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
+
+.vpn-sites-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.vpn-site-row {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+[data-theme="light"] .vpn-site-row { background: rgba(0, 0, 0, 0.03); border-color: rgba(0, 0, 0, 0.09); }
+.vpn-site-ok { color: #22c55e; font-weight: 700; }
+.vpn-site-warn { color: #f59e0b; font-weight: 700; }
+.vpn-site-err { color: #f87171; font-weight: 700; }
+
+.vpn-proxy-list { display: flex; flex-direction: column; gap: 6px; }
+.vpn-proxy-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 9px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+.vpn-proxy-row:hover { border-color: rgba(255, 71, 71, 0.55); }
+.vpn-proxy-row.active { border-color: #ff4747; background: rgba(255, 71, 71, 0.12); }
+.vpn-proxy-row small { display: block; opacity: 0.65; font-size: 11px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-theme="light"] .vpn-proxy-row { background: rgba(0, 0, 0, 0.03); border-color: rgba(0, 0, 0, 0.1); }
+
+.story-selector {
+  margin-bottom: 14px; padding: 12px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08);
+}
+[data-theme="light"] .story-selector { background: rgba(0, 0, 0, 0.025); border-color: rgba(0, 0, 0, 0.08); }
+.story-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.story-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.story-card {
+  position: relative; flex: 0 0 88px; border-radius: 10px; overflow: hidden; cursor: pointer;
+  background: #0c0e12; border: 2px solid transparent; transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.story-card.selected { border-color: #22c55e; }
+.story-card img { width: 88px; height: 118px; object-fit: cover; display: block; }
+.story-card .st-badge {
+  position: absolute; bottom: 20px; left: 4px; font-size: 9px; font-weight: 700;
+  background: rgba(0, 0, 0, 0.72); color: #fff; padding: 2px 5px; border-radius: 4px;
+}
+.story-card .st-check {
+  position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800;
+  background: rgba(0, 0, 0, 0.55); border: 1.5px solid #fff; color: #fff;
+}
+.story-card.selected .st-check { background: #22c55e; border-color: #22c55e; }
+.story-card .st-size { font-size: 10px; text-align: center; padding: 3px 2px; color: #e5e7eb; background: #14171f; }
+.kind-tag.photo { background: rgba(168, 85, 247, 0.18); color: #c084fc; }

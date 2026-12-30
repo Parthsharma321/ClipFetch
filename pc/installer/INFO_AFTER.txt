@@ -1,26 +1,25 @@
-ClipFetch v2.1.0 is ready to use!
+ClipFetch v3.0.0 is ready to use!
 ============================================================
 
 QUICK START
   1. Launch ClipFetch from the Start Menu or Desktop shortcut.
   2. Copy and paste any supported link (YouTube, Instagram,
-     Facebook, X/Twitter, or Spotify) — it loads automatically.
-  3. Preview your video directly inside ClipFetch and use the
-     quality pill in the corner of the player to switch resolutions.
-  4. Optional: drag the Timestamp slider, click a Chapter chip,
-     or use Pick (H:M:S) to trim any exact segment.
-  5. Choose Video, Audio, or Photo format & quality (showing the
-     exact file size) and click Download.
+     Facebook, X/Twitter, Spotify, Snapchat, or TikTok).
+  3. For Snapchat or TikTok in blocked regions, click the VPN button
+     beside Settings to test connectivity or add a custom proxy profile.
+  4. For Instagram/Facebook Stories or login-gated content, open
+     Cookies (or Settings > Manage Accounts & Cookies) and load cookies.txt.
+  5. Choose Video, Audio, Photos, Multi-Story, or Raw Formats and click Download.
 
 
 HELPFUL TIPS
-  • Open Settings (top-right gear icon) to switch Light / Dark
-    theme, toggle default H.264 compatibility, view live logs,
-    or update the built-in yt-dlp engine.
+  • Open Settings (top-right gear icon) to switch Light / Dark theme,
+    toggle default H.264 compatibility, view live logs, update yt-dlp,
+    or check for ClipFetch app updates from GitHub Releases.
   • For 1080p/4K merges, MP3/FLAC/WAV conversions, GIF export,
     and frame-accurate cutting, make sure ffmpeg is on your PATH.
-  • Your downloaded files are saved to your chosen browser/system
-    Downloads folder and are never touched when updating ClipFetch.
+  • Your downloaded files are saved to your system Downloads folder
+    and are never touched when updating ClipFetch.
 
 
 DEVELOPER & SUPPORT

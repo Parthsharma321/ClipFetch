@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ClipFetch — YouTube, Instagram, Facebook, X & Spotify Downloader</title>
+  <title>ClipFetch — YouTube, Instagram, Facebook, X, Spotify, Snapchat &amp; TikTok Downloader</title>
   <meta name="theme-color" content="#ff3b47" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1" />
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32x32.png?v=1" />
@@ -24,7 +24,7 @@
         <img class="brand-logo-img" src="/static/favicon.svg?v=1" alt="ClipFetch logo" width="40" height="40" />
         <div>
           <h1>ClipFetch</h1>
-          <span class="brand-sub">localhost · YouTube · Instagram · Facebook · X · Spotify</span>
+          <span class="brand-sub">localhost · YT · IG · FB · X · Spotify · Snapchat · TikTok</span>
         </div>
       </div>
 
@@ -48,6 +48,10 @@
             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
           </svg>
         </button>
+        <button class="btn btn-ghost btn-sm vpn-top-btn" id="vpnBtn" title="VPN & Network Control (IP, site test & Snapchat/TikTok proxy profiles)">
+          <span class="vpn-dot" id="vpnTopDot"></span>
+          <span id="vpnBtnLabel">VPN</span>
+        </button>
         <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -69,7 +73,7 @@
           <input
             type="text"
             id="urlInput"
-            placeholder="Paste a link from YouTube, Instagram, Facebook, X, or Spotify…"
+            placeholder="Paste a link from YouTube, Instagram, Facebook, X, Spotify, Snapchat, or TikTok…"
             spellcheck="false"
             aria-label="Media URL"
           />
@@ -89,8 +93,10 @@
         <span class="plat-dot fb">Facebook</span>
         <span class="plat-dot x">X / Twitter</span>
         <span class="plat-dot sp">Spotify</span>
+        <span class="plat-dot sc">Snapchat</span>
+        <span class="plat-dot tt">TikTok</span>
         <span class="hint-sep">·</span>
-        <span class="hint-text">Videos, Songs, Reels, Shorts, Audio &amp; Photos</span>
+        <span class="hint-text">Videos, Stories, Songs, Reels, Shorts, Audio &amp; Photos</span>
       </div>
       <div class="alert alert-error hidden" id="globalError" role="alert"></div>
     </section>
@@ -263,6 +269,19 @@
               </div>
             </div>
 
+            <div class="story-selector hidden" id="storySelectorSection">
+              <div class="story-head">
+                <span class="mini-label" id="storyCountLabel" style="margin:0">STORY ITEMS</span>
+                <div class="header-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" id="storySelectAllBtn">Select All</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="storySelectNoneBtn">None</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="storyRawToggleBtn">Raw Formats</button>
+                  <button type="button" class="btn btn-green btn-sm" id="storyDownloadBtn">Download All</button>
+                </div>
+              </div>
+              <div class="story-strip" id="storyStrip"></div>
+            </div>
+
             <div class="segmented-tabs" role="tablist" id="modeTabs">
               <button type="button" class="tab active" data-mode="video" role="tab" aria-selected="true" id="videoTabBtn">Video</button>
               <button type="button" class="tab" data-mode="audio" role="tab" aria-selected="false" id="audioTabBtn">Audio Only</button>
@@ -390,6 +409,7 @@
                   <button type="button" class="chip" data-filter="video+audio">Video + Audio</button>
                   <button type="button" class="chip" data-filter="video">Video Only</button>
                   <button type="button" class="chip" data-filter="audio">Audio Only</button>
+                  <button type="button" class="chip" data-filter="photo">Photo</button>
                 </div>
                 <input type="text" id="rawCustomId" class="mono raw-id-input" placeholder="e.g. 137+140" title="Selected format ID (supports video_id+audio_id)" />
               </div>
@@ -488,7 +508,7 @@
         </div>
       </div>
       <div class="history-list" id="historyList">
-        <div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, X, or Spotify above.</div>
+        <div class="empty-state">No downloads yet this session. Paste a link from YouTube, Instagram, Facebook, X, Spotify, Snapchat, or TikTok above.</div>
       </div>
     </section>
   </div>
@@ -541,16 +561,20 @@
       <div class="settings-box settings-btn-stack">
         <button type="button" class="btn btn-green btn-sm" id="setUpdateEngineBtn">Update yt-dlp Engine</button>
         <button type="button" class="btn btn-secondary btn-sm" id="setViewLogsBtn">Check App &amp; Download Logs</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="setOpenCookiesBtn">Manage Optional Cookies</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="setOpenVpnBtn">Open VPN &amp; Network Control</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="setOpenCookiesBtn">Manage Accounts &amp; Cookies</button>
       </div>
 
       <span class="mini-label" style="margin-top:14px">About</span>
-      <div class="settings-box about-box">
-        <img src="/static/favicon.svg?v=1" alt="ClipFetch" width="36" height="36" style="border-radius:9px" />
-        <div>
-          <strong>ClipFetch PC v2.1.0</strong>
-          <p class="card-sub">Developed by Parth Sharma · MIT License © 2026</p>
+      <div class="settings-box about-box" style="flex-direction:column;align-items:stretch;gap:10px">
+        <div style="display:flex;align-items:center;gap:12px">
+          <img src="/static/favicon.svg?v=1" alt="ClipFetch" width="36" height="36" style="border-radius:9px" />
+          <div>
+            <strong>ClipFetch PC v3.0.0</strong>
+            <p class="card-sub">Developed by Parth Sharma · MIT License © 2026</p>
+          </div>
         </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="setCheckUpdateBtn" style="width:100%">Check for App Update</button>
       </div>
     </div>
   </div>
@@ -603,13 +627,74 @@
     </div>
   </div>
 
+  <!-- VPN & Network Control Modal (Snapchat & TikTok) -->
+  <div class="modal-backdrop hidden" id="vpnModal" role="dialog" aria-modal="true" aria-labelledby="vpnModalTitle">
+    <div class="modal-card modal-settings">
+      <div class="card-header" style="margin-bottom:14px">
+        <div>
+          <h3 id="vpnModalTitle">VPN &amp; Network Control</h3>
+          <p class="card-sub">Check exit IP, test all 7 sites, or configure Snapchat &amp; TikTok proxies.</p>
+        </div>
+        <button type="button" class="icon-btn" id="closeVpnModal" aria-label="Close VPN control">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <span class="mini-label">Connection &amp; Site Health</span>
+      <div class="settings-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div>
+            <strong id="vpnCountryText">Checking IP &amp; country…</strong>
+            <p class="card-sub mono" id="vpnIpDetails" style="margin-top:2px">Contacting ipwho.is…</p>
+          </div>
+          <span class="status-badge" id="vpnStatusBadge">DIRECT</span>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button type="button" class="btn btn-secondary btn-sm" id="vpnRefreshIpBtn" style="flex:1">Refresh IP</button>
+          <button type="button" class="btn btn-green btn-sm" id="vpnTestSitesBtn" style="flex:1">Test All Sites</button>
+        </div>
+        <div class="vpn-sites-list hidden" id="vpnSitesList"></div>
+      </div>
+
+      <span class="mini-label" style="margin-top:14px">Custom Proxy Profiles (Snapchat &amp; TikTok)</span>
+      <div class="settings-box">
+        <p class="card-sub" style="margin-bottom:8px">Save your own HTTP or SOCKS5 proxy servers by country for Snapchat &amp; TikTok and switch in 1 click. Leave on Direct to use your normal internet or PC VPN.</p>
+        <div id="vpnProxyList" class="vpn-proxy-list"></div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+          <input type="text" id="vpnProxyLabel" class="raw-id-input" placeholder="Label / Country (e.g. Singapore, US Server)" />
+          <input type="text" id="vpnProxyUrl" class="raw-id-input mono" placeholder="socks5://host:port or http://host:port" />
+          <button type="button" class="btn btn-secondary btn-sm" id="vpnAddProxyBtn">Add &amp; Activate Proxy Profile</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- App Update Modal -->
+  <div class="modal-backdrop hidden" id="appUpdateModal" role="dialog" aria-modal="true" aria-labelledby="appUpdateTitle">
+    <div class="modal-card" style="max-width:440px">
+      <div class="card-header" style="margin-bottom:10px">
+        <h3 id="appUpdateTitle">ClipFetch Update Available</h3>
+        <button type="button" class="icon-btn" id="closeAppUpdateModal" aria-label="Close update modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p class="mono" id="appUpdateVerText" style="margin:0 0 8px;font-size:13px"></p>
+      <pre class="logs-pre mono" id="appUpdateNotes" style="max-height:200px;margin:0"></pre>
+      <div class="action-bar" style="margin-top:14px">
+        <button type="button" class="btn btn-ghost btn-sm" id="appUpdateLaterBtn">Later</button>
+        <a class="btn btn-primary btn-sm" id="appUpdateDlBtn" href="#" target="_blank" rel="noopener">Download Update</a>
+      </div>
+    </div>
+  </div>
+
   <!-- Optional Cookies Modal -->
   <div class="modal-backdrop hidden" id="cookiesModal" role="dialog" aria-modal="true" aria-labelledby="cookiesModalTitle">
     <div class="modal-card">
       <div class="card-header" style="margin-bottom:10px">
         <div>
-          <h3 id="cookiesModalTitle">Optional Cookies (Instagram / Facebook / X)</h3>
-          <p class="card-sub">Only needed for login-gated posts, carousels, or private accounts. Stored locally in <code>.auth/</code>.</p>
+          <h3 id="cookiesModalTitle">Accounts &amp; Cookies (IG / FB / YT / Snapchat)</h3>
+          <p class="card-sub">For Instagram/Facebook Stories, YouTube bot checks, or web-accessible Snapchat snaps. Stored locally in <code>.auth/</code>.</p>
+          <p class="mono" id="cookiePlatformsStatus" style="margin:6px 0 0;font-size:11.5px;color:var(--ok)">IG: Off · FB: Off · YT: Off · Snap: Off</p>
         </div>
         <button type="button" class="icon-btn" id="closeCookiesModal" aria-label="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>

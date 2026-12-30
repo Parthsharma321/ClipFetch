@@ -21,69 +21,104 @@
         android:background="@color/cf_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
+        android:paddingStart="10dp"
         android:paddingEnd="8dp">
 
         <ImageView
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
             android:contentDescription="@string/app_name"
             android:src="@mipmap/ic_launcher_round" />
 
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
+            android:minWidth="0dp"
             android:orientation="vertical">
 
             <TextView
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="@string/app_name"
                 android:textColor="@color/cf_text"
-                android:textSize="16sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/txtEngineStatus"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="Initializing engine…"
                 android:textColor="@color/cf_text_soft"
-                android:textSize="10sp" />
+                android:textSize="9.5sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/btnUpdate"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:layout_height="28dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_input"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
+            android:paddingStart="7dp"
+            android:paddingEnd="7dp"
             android:text="Update"
             android:textColor="#22C55E"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/btnRefresh"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:layout_width="29dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_input"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
             android:gravity="center"
             android:text="↻"
             android:textColor="@color/cf_text"
-            android:textSize="18sp" />
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnVpnTop"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_input"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:paddingStart="7dp"
+            android:paddingEnd="7dp"
+            android:text="VPN"
+            android:textColor="@color/cf_text_soft"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/btnSettings"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:layout_width="29dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_input"
+            android:clickable="true"
             android:contentDescription="Settings"
-            android:padding="7dp"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            android:padding="5dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_settings"
             app:tint="@color/cf_text_soft" />
@@ -113,7 +148,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="YouTube · Instagram · Facebook · X · Spotify"
+                    android:text="YouTube · Instagram · Facebook · X · Spotify · Snapchat · TikTok"
                     android:textColor="@color/cf_text_soft"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -383,6 +418,7 @@
                         android:background="#000000"
                         android:contentDescription="Preview"
                         android:maxHeight="520dp"
+                        android:minHeight="240dp"
                         android:scaleType="fitCenter" />
 
                     <androidx.media3.ui.PlayerView
@@ -947,6 +983,66 @@
                     android:textColor="@color/cf_text"
                     android:textSize="14sp"
                     android:textStyle="bold" />
+
+                <!-- Multi-Story Selector Strip (Instagram Stories & Snapchat Stories) -->
+                <LinearLayout
+                    android:id="@+id/storySelectorSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/txtStorySelectorLabel"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="STORIES (0)"
+                            android:textColor="@color/cf_text_muted"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnDownloadAllStories"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_size_pill"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:text="Download All"
+                            android:textColor="#22C55E"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/storySectionsWrap"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:id="@+id/storyStripContainer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
+                </LinearLayout>
 
                 <!-- Crisp Full-Width Segmented Tabs -->
                 <LinearLayout
@@ -1667,7 +1763,7 @@
                 android:layout_marginTop="16dp"
                 android:layout_marginBottom="10dp"
                 android:gravity="center"
-                android:text="ClipFetch v3.3.0 · Standalone Android\nDeveloped by Parth Sharma · MIT License"
+                android:text="ClipFetch v4.0.3 · Standalone Android\nDeveloped by Parth Sharma · MIT License"
                 android:textColor="@color/cf_text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -1741,7 +1837,7 @@
                 android:paddingTop="4dp"
                 android:paddingEnd="12dp"
                 android:paddingBottom="4dp"
-                android:text="YouTube · Instagram · X · FB · Spotify"
+                android:text="YT · IG · FB · X · Spotify · Snapchat · TikTok"
                 android:textColor="#22C55E"
                 android:textSize="11sp"
                 android:textStyle="bold"
@@ -1780,7 +1876,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:text="MIT License · v3.3.0"
+                android:text="MIT License · v4.0.3"
                 android:textColor="@color/cf_text_muted"
                 android:textSize="10.5sp" />
 

@@ -1,18 +1,17 @@
-# ClipFetch — Android Builds (`v3.6.5`)
+# ClipFetch — Android Builds (`v4.0.3`, `versionCode 55`)
 
-100% standalone offline Android APKs — **no PC or server required**. Built with Kotlin, `youtubedl-android`, embedded `FFmpeg`, `Media3 ExoPlayer`, and a custom 4× parallel HTTPS downloader.
+100% standalone offline Android APKs — embeds Python, `yt-dlp`, `FFmpeg`, `Media3 ExoPlayer`, and a parallel HTTPS Range downloader. **No PC required.**
 
-| APK File | Architecture | Size | Best For | SHA-256 |
+| APK | Architecture | Size | Notes | SHA-256 |
 | :--- | :--- | :---: | :--- | :--- |
-| [`ClipFetch-v3.6.5-app-arm64-v8a-release.apk`](./ClipFetch-v3.6.5-app-arm64-v8a-release.apk) | `arm64-v8a` | `59.5 MB` | Modern 64-bit Android phones *(Recommended)* | `225AF9825ECC2EB5C969F20AEDD5F6A139C292AA40FFAB292C9D2C255BB79E43` |
-| [`ClipFetch-v3.6.5-app-armeabi-v7a-release.apk`](./ClipFetch-v3.6.5-app-armeabi-v7a-release.apk) | `armeabi-v7a` | `53.1 MB` | Older 32-bit Android phones | `F0E860E8E7BF34837E3C48D68531B5880A701322A50CC2F47846D7C065D05F5A` |
+| [`ClipFetch-v4.0.3-app-arm64-v8a-release.apk`](./ClipFetch-v4.0.3-app-arm64-v8a-release.apk) | `arm64-v8a` | `59.60 MB` | **Recommended** for modern 64-bit Android phones | `7C567BA2CA73748A5A2D18D29B199B289385CD350359781DFEDB0E5A1773FF2A` |
+| [`ClipFetch-v4.0.3-app-armeabi-v7a-release.apk`](./ClipFetch-v4.0.3-app-armeabi-v7a-release.apk) | `armeabi-v7a` | `53.26 MB` | For older 32-bit Android devices | `3E8187D37BC576223F0119B2898F0F99A5C2396AC67B60A63DD129AD` |
 
-> **Note on Universal APK (`198.1 MB`):** GitHub rejects individual repository files larger than `100 MB`. Both architecture-specific APKs above cover virtually all Android devices and are stored directly in this folder. If you need the combined `universal` APK, attach it to a **GitHub Release** from `dist/android/ClipFetch-v3.6.5-app-universal-release.apk` after building locally.
+*(Universal APK stays in `android/app/build/outputs/apk/release/app-universal-release.apk` and GitHub Releases because GitHub limits normal repo files to 100 MB.)*
 
-## How to Install
-1. Download the matching APK (`arm64-v8a` for almost all phones from 2018+).
-2. Tap the downloaded APK on your phone and allow **Install unknown apps** if prompted.
-3. Open **ClipFetch** — the offline engine initializes silently in the background.
-4. All saved media goes directly to **`Downloads/ClipFetch/`**.
+## What's New in `v4.0.3`
+- **Full YouTube `1080p` / `1440p` / `2160p` Qualities:** `extractYoutubeFast()` now checks all Innertube clients and keeps the highest resolution (falling through to `yt-dlp` `visionos` whenever Innertube caps at `≤ 720p`). Removed the `ios,android,web_safari,mweb` override in `runYtDlpJson()` too.
+- **No More YouTube `8–10%` Download Restart:** Routed YouTube downloads straight to `yt-dlp` (`visionos`), skipping `FastDownloader`'s `HTTP 403` slice retries on `googlevideo.com` so downloads start cleanly at `2+ MB/s` with zero restart or 35-second delay. Non-YouTube platforms keep `FastDownloader` untouched.
+- **Snapchat Creator Profile HTML Cap Raised:** Increased hidden WebView HTML capture from `180 KB` → **`450 KB`** for Snapchat so `256 KB+` creator profiles are never truncated before searching for a Spotlight ID.
 
 **Developer:** Parth Sharma · **License:** MIT License (`© 2026 Parth Sharma`)

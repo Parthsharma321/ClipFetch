@@ -5,12 +5,28 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+
+    <!-- Allows detecting installed VPN apps (for 1-tap country switching) on Android 11+ -->
+    <queries>
+        <package android:name="com.nordvpn.android" />
+        <package android:name="ch.protonvpn.android" />
+        <package android:name="com.cloudflare.onedotonedotonedotone" />
+        <package android:name="net.mullvad.mullvadvpn" />
+        <package android:name="com.windscribe.vpn" />
+        <package android:name="com.wireguard.android" />
+        <package android:name="de.blinkt.openvpn" />
+        <package android:name="com.surfshark.vpnclient.android" />
+        <package android:name="com.expressvpn.vpn" />
+        <package android:name="com.psiphon3.subscription" />
+        <package android:name="com.giamping.azvpn" />
+    </queries>
 
     <application
         android:name=".ClipFetchApp"

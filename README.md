@@ -4,10 +4,10 @@
 
 **Multi-Platform Media Downloader — Windows Desktop App, Localhost Web App & 100% Standalone Android APK**
 
-Download videos, audio, songs, reels, shorts, and photo carousels from **YouTube, Instagram, Facebook, X (Twitter), and Spotify** in any format with timestamp trimming, chapters, live previews, in-player quality switching, and exact file sizes.
+Download videos, audio, songs, stories, reels, shorts, and photo carousels from **YouTube, Instagram, Facebook, X (Twitter), Spotify, Snapchat, and TikTok** in any format with timestamp trimming, chapters, live previews, in-player quality switching, VPN/proxy control, built-in updater, and exact file sizes.
 
-![PC](https://img.shields.io/badge/PC%20Desktop-v2.1.0-0078D4?style=for-the-badge&logo=windows&logoColor=white)
-![Android](https://img.shields.io/badge/Android-v3.6.5-FF4747?style=for-the-badge&logo=android&logoColor=white)
+![PC](https://img.shields.io/badge/PC%20Desktop-v3.0.0-0078D4?style=for-the-badge&logo=windows&logoColor=white)
+![Android](https://img.shields.io/badge/Android-v4.0.3-FF4747?style=for-the-badge&logo=android&logoColor=white)
 ![Web](https://img.shields.io/badge/Web%20Engine-FastAPI%20%2B%20yt--dlp-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)
 
@@ -33,10 +33,10 @@ Precompiled builds are organized into separate folders directly in `main`:
 
 | Platform | Folder | Build File | Size | Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v2.1.0.exe`](./builds/pc/ClipFetch-Setup-v2.1.0.exe) | `35.55 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
-| **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.93 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
-| **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v3.6.5-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v3.6.5-app-arm64-v8a-release.apk) | `59.5 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
-| **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v3.6.5-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v3.6.5-app-armeabi-v7a-release.apk) | `53.1 MB` | For older 32-bit Android devices |
+| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.0.0.exe`](./builds/pc/ClipFetch-Setup-v3.0.0.exe) | `35.57 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
+| **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.95 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
+| **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-arm64-v8a-release.apk) | `59.60 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
+| **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-armeabi-v7a-release.apk) | `53.26 MB` | For older 32-bit Android devices |
 
 ---
 
@@ -88,6 +88,8 @@ ClipFetch/
 | **Facebook** | Videos, Reels, `fb.watch`, Watch Posts & Photo Posts | Aspect-ratio matched player + quality picker + Photo Lightbox | Optional cookies support for login-gated posts, exact sizes |
 | **X (Twitter)** | Videos, GIFs, Photos & Multi-Photo Posts | Aspect-ratio matched player + quality picker + Photo Lightbox | `FxTwitter` API fast extractor with full `WxH` variant dimensions + `yt-dlp` fallback |
 | **Spotify** | Track links (`open.spotify.com/track/...`, `spotify.link/...`) | Custom dark Spotify mini-player with 30s preview & gradient vector play button | Strict title/artist matching (`ytsearch8` + 3 fallback queries + penalty scoring), exact `m4a`/`opus` source sizes, embedded HD album cover art & tags |
+| **Snapchat** | Spotlights, public snaps & mixed **video + photo stories** | Clean `.1034.IRZXSOY` MP4 preview + photo gallery | Universal thumbnail-bucket zero-watermark rule, `.1023.IRZXSOY` photo stories, `/embed` & scoped creator-profile fallback, optional proxy routing |
+| **TikTok** | Videos & multi-photo slideshows | Watermark-free HD/SD player + photo grid | `tikwm` API + `yt-dlp` fallback, optional proxy routing, clear VPN guidance when ISP-blocked |
 
 ### Export Formats
 
@@ -190,7 +192,9 @@ Everything built across both **PC / Web** and **Android**, recorded in exact chr
 | **`v3.6.2`** | Chapters strip missing on mobile YT videos; no download notification %; Light theme reverted to Dark on relaunch | `extractYoutubeFast()` ignored `shortDescription` chapters; no `NotificationChannel`; `onCreate()` skipped `applyThemeInPlace()` & `.apply()` was async | Added `parseChaptersFromDescription()` for both Innertube & `yt-dlp` fallback, styled **bold red timestamp** PC-style pills with scrollbar; added silent **`clipfetch_downloads` notification channel** showing live `%`, speed & progress bar; called `applyThemeInPlace(..., animateFade = false)` in `onCreate()` + synchronous `.commit()` |
 | **`v3.6.3`** | Settings still said `"Dark theme"` when Light was on; video title stayed white-on-white in Light; 4–5s black delay before splash; red circle behind ExoPlayer play button | Static switch label; `recolorTextRecursive` skipped `previewCard && isWebPreviewActive`; heavy engine init starved UI thread; `bg_ctrl_circle.xml` used `#CCFF4747` | Replaced switch with clear **`Light \| Dark`** segmented pill + dynamic heading & soft dividers; fixed `txtTitle`/`txtMeta` recoloring; delayed `clipfetch-engine-init` (`450ms`, `MIN_PRIORITY`) & started logo visible immediately (`1080ms`); changed play button circle to translucent `#80000000` |
 | **`v3.6.4`** | VLC displayed `"unknown"` / code name; `Open with` hid `Just once` & `Always`; ugly emoji Spotify play button | Opaque `FileProvider` URI without `MediaStore` lookup; `Intent.createChooser()` strips `Just once`/`Always`; Unicode `"▶"`/`"⏸"` `TextView` | Resolved real **`MediaStore` URI** + `EXTRA_TITLE`/`title` extras; launched `Intent.ACTION_VIEW` directly for native **`Just once` / `Always`** sheet; redesigned Spotify button as `ImageButton` with gradient green ripple circle (`bg_sp_play_circle.xml`) & vector `ic_play`/`ic_pause` |
-| **`v3.6.5`** *(Current)* | Recent Downloads Select bar & dots stayed dark in Light; white `spControls` inside dark Spotify card; blank 2–3s dark screen before splash | Un-themed `historySelectBar` & hardcoded `#12151C` dots; `spControls` reused Light `bg_input`; `ic_splash_blank` showed blank OS rectangle on dark-mode phones | Re-skinned `historySelectBar` & replaced dots with `p.surface` + soft rings; created dedicated dark-glass `bg_sp_controls.xml`; restored `@mipmap/ic_launcher_round` in `values-v31`/`values-night-v31` with `splashScreen.setOnExitAnimationListener { it.remove() }` for instant `t = 0ms` logo handoff |
+| **`v3.6.5`** | Recent Downloads Select bar & dots stayed dark in Light; white `spControls` inside dark Spotify card; blank 2–3s dark screen before splash | Un-themed `historySelectBar` & hardcoded `#12151C` dots; `spControls` reused Light `bg_input`; `ic_splash_blank` showed blank OS rectangle on dark-mode phones | Re-skinned `historySelectBar` & replaced dots with `p.surface` + soft rings; created dedicated dark-glass `bg_sp_controls.xml`; restored `@mipmap/ic_launcher_round` in `values-v31`/`values-night-v31` with `splashScreen.setOnExitAnimationListener { it.remove() }` for instant `t = 0ms` logo handoff |
+| **`v3.7.0–v3.9.3`** | Missing IG Stories, Snapchat watermarks/photos/wrong snap, TikTok support, Android 15 edge-to-edge overlap, notification actions & YT mid-download 403s | Shared Story ID prefix; `.27` watermarked bucket; missing `.1023` photos; missing window insets | Added multi-story carousel, universal **thumbnail-bucket `.1034.IRZXSOY` zero-watermark rule**, `.1023.IRZXSOY` photo stories, Snapchat & TikTok support, `applyEdgeToEdgeInsets()`, upgraded notification bar (`Pause`/`Resume` + `Cancel` + actual size summary), and in-app VPN Control |
+| **`v4.0.0–v4.0.3` / PC `v3.0.0`** *(Current)* | Stale media after error, missing FB Stories, no built-in updater, mixed stories missing from Raw Formats, YT 720p cap & 8–10% restart, `snapchat://` WebView hijack | Stale UI state on catch; `IOS` client capped YT at 720p & threw 403 in `FastDownloader`; unblocked `snapchat://` redirects | Auto-clear media on error; **Facebook Stories + Login**; **`Raw Formats` shows all story videos & photos** (`Photo` chip); **`VPN` button beside Settings** + **Custom Proxy Profiles (Snapchat & TikTok)**; **built-in GitHub Releases App Updater**; YT routed cleanly through `yt-dlp (visionos)` (full `1440p`/`4K`, zero restart); blocked `snapchat://` redirects + `450 KB` profile scan |
 
 ---
 

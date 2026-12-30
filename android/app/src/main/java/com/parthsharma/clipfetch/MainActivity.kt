@@ -104,6 +104,7 @@ class MainActivity : AppCompatActivity() {
 
     // Top bar & URL input
     private lateinit var txtEngineStatus: TextView
+    private lateinit var btnVpnTop: TextView
     private lateinit var btnUpdate: TextView
     private lateinit var btnRefresh: TextView
     private lateinit var btnSettings: ImageButton
@@ -174,6 +175,11 @@ class MainActivity : AppCompatActivity() {
 
     // Format & quality card
     private lateinit var formatCard: LinearLayout
+    private lateinit var storySelectorSection: LinearLayout
+    private lateinit var txtStorySelectorLabel: TextView
+    private lateinit var btnDownloadAllStories: TextView
+    private lateinit var storySectionsWrap: LinearLayout
+    private lateinit var storyStripContainer: LinearLayout
     private lateinit var tabVideo: TextView
     private lateinit var tabAudio: TextView
     private lateinit var tabPhoto: TextView
@@ -254,6 +260,9 @@ class MainActivity : AppCompatActivity() {
     private var gifWidth: Int = 480
     private var photoQuality: Int = 92
     private var currentPhotoIndex: Int = 0
+    private var currentStoryIndex: Int = 0
+    private val selectedStoryIndices = linkedSetOf<Int>()
+    private var isStoryRawOpen: Boolean = false
     private var selectedChapterIndex: Int = -1
     private val selectedPhotoIndices = linkedSetOf<Int>()
 
@@ -261,9 +270,44 @@ class MainActivity : AppCompatActivity() {
     private val notifChannelId = "clipfetch_downloads"
     private val notifIdProgress = 4201
     private val notifIdDone = 4202
+    private val actionNotifPauseResume = "com.parthsharma.clipfetch.NOTIF_PAUSE_RESUME"
+    private val actionNotifCancel = "com.parthsharma.clipfetch.NOTIF_CANCEL"
     private var lastNotifPct: Int = -2
     private var lastNotifMs: Long = 0L
     private var lastNotifTitle: String = ""
+    private var lastNotifStatusText: String = ""
+    private var lastNotifIndeterminate: Boolean = false
+    private val sessionCompletedFiles = mutableListOf<File>()
+    private val notifLogoBitmap: Bitmap? by lazy {
+        try {
+            BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher_round)
+                ?: BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    private val notifActionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                actionNotifPauseResume -> {
+                    if (activeTask != null || pausedResumeTask != null || ytDlpPausedForResume) {
+                        togglePauseResume()
+                        updateDownloadNotif(
+                            title = activeTask?.media?.title ?: pausedResumeTask?.media?.title ?: lastNotifTitle,
+                            statusText = if (pauseFlag || ytDlpPausedForResume) "Paused" else lastNotifStatusText.ifBlank { "Resuming…" },
+                            percent = lastNotifPct.coerceAtLeast(0),
+                            indeterminate = false,
+                            force = true
+                        )
+                    }
+                }
+                actionNotifCancel -> {
+                    cancelActiveDownload()
+                    scheduleHideCancelledCard()
+                }
+            }
+        }
+    }
 
     private enum class QueueStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED }
 
@@ -321,8 +365,11 @@ class MainActivity : AppCompatActivity() {
     private var isProgrammaticUrlSet: Boolean = false
     private var isFetching: Boolean = false
     private var activeFetchUrl: String = ""
+    private var activeFetchJob: Job? = null
+    @Volatile private var activeHiddenWvCancel: (() -> Unit)? = null
     private var lastAutoLoadedUrl: String = ""
     private var autoLoadJob: Job? = null
+    private var vpnCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     // Video preview ExoPlayer + seamless YouTube WebView fallback (never 403!)
     private var exoPlayer: ExoPlayer? = null
@@ -367,7 +414,7 @@ class MainActivity : AppCompatActivity() {
     private val audioFormats = listOf("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac")
     private val audioBitrates = listOf("source", "320", "256", "192", "128", "96", "48")
     private val photoFormats = listOf("original", "jpg", "png", "webp")
-    private val rawFilters = listOf("all" to "All", "video+audio" to "Video+Audio", "video" to "Video", "audio" to "Audio")
+    private val rawFilters = listOf("all" to "All", "video+audio" to "Video+Audio", "video" to "Video", "audio" to "Audio", "photo" to "Photo")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ClipFetchApp.applySavedTheme(this)
@@ -378,10 +425,27 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(R.layout.activity_main)
         bindViews()
+        applyEdgeToEdgeInsets(findViewById(R.id.mainColumn))
+        applyEdgeToEdgeInsets(splashOverlay)
         ensureNotifChannel()
         applyUserPreferences()
+        MediaExtractors.webPageFetcher = { url, waitForMedia, timeoutMs ->
+            fetchPageViaHiddenWebView(url, waitForMedia, timeoutMs)
+        }
+        MediaExtractors.igBrowserJsonFetcher = { apiUrls, username ->
+            igFetchViaHiddenWebView(apiUrls, username)
+        }
+        MediaExtractors.igStoriesPageFetcher = { username, userId ->
+            fetchIgStoriesPageViaWebView(username, userId)
+        }
+        MediaExtractors.fbStoriesPageFetcher = { storyUrl ->
+            fetchFbStoriesPageViaWebView(storyUrl)
+        }
         // Always apply saved theme colors explicitly so Light theme never shows Dark on cold start!
         applyThemeInPlace(isDarkThemeEnabled(), animateFade = false)
+        registerVpnWatcher()
+        updateVpnTopBadge()
+        registerNotifActionsReceiver()
         requestNeededPermissions()
         setupListeners()
         rebuildFormatChips()
@@ -391,6 +455,10 @@ class MainActivity : AppCompatActivity() {
         handleShareIntent(intent)
         if (savedInstanceState == null) {
             playSplashAnimation()
+            lifecycleScope.launch {
+                delay(4000L)
+                if (!isFinishing && !isDestroyed) checkForAppUpdate(silent = true)
+            }
         } else {
             splashOverlay.visibility = View.GONE
         }
@@ -520,15 +588,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachPressSpring(view: View) {
+    private fun attachPressSpring(view: View, strong: Boolean = false) {
+        val targetScale = if (strong) 0.90f else 0.965f
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN ->
-                    v.animate().scaleX(0.975f).scaleY(0.975f).alpha(0.90f)
-                        .setDuration(120L).setInterpolator(smoothEaseOut).start()
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    if (strong) v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    v.animate().scaleX(targetScale).scaleY(targetScale).alpha(0.85f)
+                        .setDuration(if (strong) 80L else 110L).setInterpolator(smoothEaseOut).start()
+                }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
                     v.animate().scaleX(1f).scaleY(1f).alpha(1f)
-                        .setDuration(240L).setInterpolator(smoothEaseOut).start()
+                        .setDuration(if (strong) 220L else 240L)
+                        .setInterpolator(if (strong) android.view.animation.OvershootInterpolator(2.2f) else smoothEaseOut)
+                        .start()
             }
             false
         }
@@ -628,9 +701,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyEdgeToEdgeInsets(target: View?) {
+        target ?: return
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(target) { v, insets ->
+            val bars = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout() or
+                    androidx.core.view.WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(target)
+    }
+
     private fun applySystemBars(p: ThemeColors) {
         window.statusBarColor = p.surface
         window.navigationBarColor = p.bg
+        findViewById<View>(R.id.rootContainer)?.setBackgroundColor(p.surface)
         androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = !p.isDark
             isAppearanceLightNavigationBars = !p.isDark
@@ -672,6 +760,43 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
+    private fun registerNotifActionsReceiver() {
+        val filter = android.content.IntentFilter().apply {
+            addAction(actionNotifPauseResume)
+            addAction(actionNotifCancel)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(notifActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(notifActionReceiver, filter)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun notifActionIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(action).setPackage(packageName)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        return PendingIntent.getBroadcast(this, reqCode, intent, flags)
+    }
+
+    private fun notifOpenFileIntent(file: File): PendingIntent {
+        return try {
+            val (uri, mime) = getFileUriAndMime(file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+            PendingIntent.getActivity(this, file.name.hashCode() and 0x7FFFFFFF, intent, flags)
+        } catch (_: Exception) {
+            notifOpenIntent()
+        }
+    }
+
     private fun updateDownloadNotif(
         title: String,
         statusText: String,
@@ -681,25 +806,52 @@ class MainActivity : AppCompatActivity() {
     ) {
         if (!canPostNotifications()) return
         val now = System.currentTimeMillis()
-        if (!force && percent == lastNotifPct && (now - lastNotifMs) < 550L) return
-        if (!force && (now - lastNotifMs) < 350L && percent in 1..99) return
+        if (!force && percent == lastNotifPct && (now - lastNotifMs) < 500L) return
+        if (!force && (now - lastNotifMs) < 320L && percent in 1..99) return
         lastNotifPct = percent
         lastNotifMs = now
         lastNotifTitle = title
+        lastNotifStatusText = statusText
+        lastNotifIndeterminate = indeterminate
         ensureNotifChannel()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val pctLabel = if (!indeterminate && percent in 0..100) "$percent%" else ""
+        val isPausedNow = pauseFlag || ytDlpPausedForResume
+        val queuedLeft = downloadQueue.count { it.status == QueueStatus.QUEUED }
+        val pctLabel = when {
+            isPausedNow -> "Paused" + (if (percent in 0..100) " · $percent%" else "")
+            !indeterminate && percent in 0..100 -> "$percent%"
+            else -> ""
+        }
+        val sub = buildString {
+            if (pctLabel.isNotBlank()) append(pctLabel)
+            if (queuedLeft > 0) {
+                if (isNotEmpty()) append(" · ")
+                append("+$queuedLeft queued")
+            }
+        }
         val builder = NotificationCompat.Builder(this, notifChannelId)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(if (isPausedNow) android.R.drawable.ic_media_pause else android.R.drawable.stat_sys_download)
+            .setLargeIcon(notifLogoBitmap)
             .setContentTitle(title.ifBlank { "ClipFetch Download" })
-            .setContentText(statusText)
-            .setSubText(pctLabel)
+            .setContentText(if (isPausedNow) "Paused · Tap Resume to continue" else statusText)
+            .setSubText(sub)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setSilent(true)
+            .setColor(Color.parseColor("#FF4747"))
             .setContentIntent(notifOpenIntent())
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        if (indeterminate) builder.setProgress(0, 0, true)
+            .addAction(
+                if (isPausedNow) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause,
+                if (isPausedNow) "Resume" else "Pause",
+                notifActionIntent(actionNotifPauseResume, 101)
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Cancel",
+                notifActionIntent(actionNotifCancel, 102)
+            )
+        if (indeterminate && !isPausedNow) builder.setProgress(0, 0, true)
         else builder.setProgress(100, percent.coerceIn(0, 100), false)
         try { nm.notify(notifIdProgress, builder.build()) } catch (_: SecurityException) {}
     }
@@ -710,21 +862,80 @@ class MainActivity : AppCompatActivity() {
         nm.cancel(notifIdProgress)
     }
 
-    private fun finishDownloadNotif(title: String, message: String, isSuccess: Boolean) {
+    private fun finishDownloadNotif(title: String, message: String, isSuccess: Boolean, savedFilesForNotif: List<File> = emptyList()) {
         cancelDownloadNotif()
         if (!canPostNotifications()) return
         ensureNotifChannel()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+
+        if (isSuccess && savedFilesForNotif.isNotEmpty()) {
+            val existing = savedFilesForNotif.filter { it.exists() && it.isFile }
+            sessionCompletedFiles.addAll(existing.filter { nf -> sessionCompletedFiles.none { it.absolutePath == nf.absolutePath } })
+        }
+        val queuedLeft = downloadQueue.count { it.status == QueueStatus.QUEUED }
+        val batchFiles = if (isSuccess && sessionCompletedFiles.isNotEmpty()) sessionCompletedFiles.toList() else savedFilesForNotif.filter { it.exists() }
+        val totalActualBytes = batchFiles.sumOf { it.length() }
+        val sizeStr = if (totalActualBytes > 0L) formatBytes(totalActualBytes) else ""
+
+        val notifTitle: String
+        val shortText: String
+        val bigText: String
+        var openPi = notifOpenIntent()
+
+        if (isSuccess && batchFiles.size == 1) {
+            val f = batchFiles.first()
+            openPi = notifOpenFileIntent(f)
+            val ext = f.extension.uppercase(Locale.US).ifBlank { "FILE" }
+            notifTitle = "Downloaded · ${title.ifBlank { f.nameWithoutExtension }}"
+            shortText = "$ext · ${if (sizeStr.isNotBlank()) sizeStr else "Saved"} · Downloads/ClipFetch"
+            bigText = buildString {
+                append("File: ${f.name}\n")
+                if (sizeStr.isNotBlank()) append("Actual size: $sizeStr ($ext)\n")
+                append("Saved to: Downloads/ClipFetch/")
+                if (queuedLeft > 0) append("\nRemaining in queue: $queuedLeft")
+            }
+        } else if (isSuccess && batchFiles.size > 1) {
+            val vidCnt = batchFiles.count { it.extension.lowercase(Locale.US) in listOf("mp4", "mkv", "webm", "mov", "avi") }
+            val imgCnt = batchFiles.count { it.extension.lowercase(Locale.US) in listOf("jpg", "jpeg", "png", "webp") }
+            val audCnt = batchFiles.count { it.extension.lowercase(Locale.US) in listOf("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac") }
+            val breakdown = buildList {
+                if (vidCnt > 0) add("$vidCnt video${if (vidCnt == 1) "" else "s"}")
+                if (imgCnt > 0) add("$imgCnt photo${if (imgCnt == 1) "" else "s"}")
+                if (audCnt > 0) add("$audCnt audio")
+            }.joinToString(", ")
+            notifTitle = "${batchFiles.size} files downloaded ✓"
+            shortText = "${if (sizeStr.isNotBlank()) "$sizeStr total · " else ""}Downloads/ClipFetch"
+            bigText = buildString {
+                append("Downloaded: ${batchFiles.size} file(s)")
+                if (breakdown.isNotBlank()) append(" ($breakdown)")
+                if (sizeStr.isNotBlank()) append("\nTotal actual size: $sizeStr")
+                append("\nLatest: ${batchFiles.last().name}")
+                append("\nSaved to: Downloads/ClipFetch/")
+            }
+        } else {
+            notifTitle = if (isSuccess) "Downloaded · ${title.ifBlank { "ClipFetch" }}" else "Download failed"
+            shortText = message
+            bigText = message
+        }
+
         val builder = NotificationCompat.Builder(this, notifChannelId)
             .setSmallIcon(if (isSuccess) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
-            .setContentTitle(if (isSuccess) "Downloaded · ${title.ifBlank { "ClipFetch" }}" else "Download failed")
-            .setContentText(message)
+            .setLargeIcon(notifLogoBitmap)
+            .setContentTitle(notifTitle)
+            .setContentText(shortText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+            .setSubText(if (isSuccess) "Complete" else "Failed")
+            .setColor(Color.parseColor(if (isSuccess) "#22C55E" else "#FF4747"))
             .setAutoCancel(true)
             .setOngoing(false)
             .setSilent(true)
-            .setContentIntent(notifOpenIntent())
+            .setContentIntent(openPi)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (isSuccess && batchFiles.size == 1) {
+            builder.addAction(android.R.drawable.ic_media_play, "Open", openPi)
+        }
         try { nm.notify(notifIdDone, builder.build()) } catch (_: SecurityException) {}
+        if (queuedLeft == 0) sessionCompletedFiles.clear()
     }
 
     private fun applyThemeInPlace(isDark: Boolean, dialogRoot: View? = null, animateFade: Boolean = true) {
@@ -745,9 +956,18 @@ class MainActivity : AppCompatActivity() {
         splashVersion.setTextColor(p.textMuted)
         splashBar.progressTintList = ColorStateList.valueOf(p.accent)
 
-        // Header buttons
+        // Header buttons (clicky rounded pill surfaces)
+        btnUpdate.background = makeRoundedBg(
+            Color.parseColor(if (isDark) "#1F22C55E" else "#1A16A34A"),
+            Color.parseColor(if (isDark) "#5922C55E" else "#4D16A34A"),
+            9f
+        )
+        btnUpdate.setTextColor(Color.parseColor(if (isDark) "#4ADE80" else "#15803D"))
+        btnRefresh.background = makeRoundedBg(p.inputBg, p.inputBorder, 9f)
         btnRefresh.setTextColor(p.text)
+        btnSettings.background = makeRoundedBg(p.inputBg, p.inputBorder, 9f)
         btnSettings.imageTintList = ColorStateList.valueOf(p.textSoft)
+        updateVpnTopBadge()
 
         // Outlined buttons
         val outlinedStroke = ColorStateList.valueOf(p.inputBorder)
@@ -815,6 +1035,10 @@ class MainActivity : AppCompatActivity() {
         updateTabStyles()
         if (selectedMode == "raw") rebuildRawList() else rebuildFormatChips()
         currentMedia?.chapters?.let { if (it.isNotEmpty()) rebuildChapters(it) }
+        currentMedia?.storyItems?.let { if (it.size > 1) rebuildStorySelectorStrip() }
+        txtStorySelectorLabel.setTextColor(p.textMuted)
+        btnDownloadAllStories.background = makeRoundedBg(Color.parseColor(if (isDark) "#1A22C55E" else "#1416A34A"), Color.parseColor(if (isDark) "#5922C55E" else "#4D16A34A"), 8f)
+        btnDownloadAllStories.setTextColor(Color.parseColor(if (isDark) "#22C55E" else "#15803D"))
         renderQueueUi()
         refreshHistory()
         updateSummaryAndSize()
@@ -886,7 +1110,15 @@ class MainActivity : AppCompatActivity() {
     private fun recolorDialogRecursive(view: View, p: ThemeColors) {
         when (view) {
             is MaterialButton -> {
-                if (view.id == R.id.setBtnUpdateEngine || view.id == R.id.tpBtnApply) return
+                if (view.id == R.id.setBtnUpdateEngine ||
+                    view.id == R.id.tpBtnApply ||
+                    view.id == R.id.setBtnLoginIg ||
+                    view.id == R.id.setBtnLoginFb ||
+                    view.id == R.id.setBtnLoginYt ||
+                    view.id == R.id.setBtnLoginSnap ||
+                    view.id == R.id.setBtnCheckAppUpdate ||
+                    view.id == R.id.btnVpnAndroidSettings
+                ) return
                 view.setTextColor(p.text)
                 view.strokeColor = ColorStateList.valueOf(p.border)
             }
@@ -942,6 +1174,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshHistory()
+        updateVpnTopBadge()
         if (isVideoPreviewActive) {
             try { videoPreview.onResume() } catch (_: Exception) {}
         }
@@ -970,6 +1203,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        unregisterVpnWatcher()
+        try { unregisterReceiver(notifActionReceiver) } catch (_: Exception) {}
+        activeHiddenWvCancel?.invoke()
+        MediaExtractors.webPageFetcher = null
+        MediaExtractors.igBrowserJsonFetcher = null
+        MediaExtractors.igStoriesPageFetcher = null
+        MediaExtractors.fbStoriesPageFetcher = null
         releaseSpotifyPlayer()
         releaseVideoPreview()
         cancelFlag = true
@@ -977,8 +1217,842 @@ class MainActivity : AppCompatActivity() {
         autoLoadJob?.cancel()
     }
 
+    /**
+     * Headless Chromium WebView page loader — uses the phone's real TLS/HTTP2 stack & JS engine
+     * to bypass Snapchat's Envoy API Gateway HTTP 400 and TikTok anti-bot checks cleanly.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun fetchPageViaHiddenWebView(url: String, waitForMedia: Boolean, timeoutMs: Long): WebPageFetchResult? {
+        if (isFinishing || isDestroyed) return null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<WebPageFetchResult?>(null)
+        val intercepted = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        var webViewRef: android.webkit.WebView? = null
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+        fun cleanup(wv: android.webkit.WebView?) {
+            try {
+                (wv?.parent as? ViewGroup)?.removeView(wv)
+                wv?.stopLoading()
+                wv?.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        mainHandler.post {
+            try {
+                val root = findViewById<ViewGroup>(R.id.rootContainer)
+                val wv = android.webkit.WebView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(1, 1)
+                    visibility = View.INVISIBLE
+                    alpha = 0f
+                }
+                webViewRef = wv
+                val isSnap = "snapchat.com" in url.lowercase(Locale.US)
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(wv, !isSnap)
+                if (isSnap && !CookieStore.isSnapchatLoggedIn(this)) {
+                    // Never carry stale/poisoned anonymous snapchat.com cookies into a retry (keeps logged-in Snapchat/IG/YT sessions untouched!)
+                    listOf("https://www.snapchat.com", "https://story.snapchat.com", "https://snapchat.com").forEach { u ->
+                        val ck = try { cm.getCookie(u).orEmpty() } catch (_: Exception) { "" }
+                        ck.split(";").forEach { pair ->
+                            val name = pair.substringBefore("=").trim()
+                            if (name.isNotBlank()) {
+                                cm.setCookie(u, "$name=; Max-Age=0; Path=/; Domain=.snapchat.com")
+                                cm.setCookie(u, "$name=; Max-Age=0; Path=/")
+                            }
+                        }
+                    }
+                    try { cm.flush() } catch (_: Exception) {}
+                }
+                val stockUa = wv.settings.userAgentString.orEmpty()
+                val realChromeUa = stockUa
+                    .replace("; wv)", ")")
+                    .replace("Version/4.0 ", "")
+                    .ifBlank { stockUa }
+                val chromeMajor = Regex("""Chrome/(\d+)""").find(realChromeUa)?.groupValues?.get(1) ?: "134"
+                val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeMajor.0.0.0 Safari/537.36"
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = true
+                    loadsImagesAutomatically = true
+                    cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                    // Match phone's REAL Chromium version so User-Agent matches Sec-CH-UA 100%!
+                    userAgentString = realChromeUa
+                }
+
+                val snapIdMatch = Regex("""snapchat\.com/(?:(?:add/|@)[A-Za-z0-9._-]+/)?(?:spotlight/)?([A-Za-z0-9_-]{16,})""", RegexOption.IGNORE_CASE).find(url)
+                val snapIdFullJs = snapIdMatch?.groupValues?.get(1).orEmpty()
+                val snapIsSpotlightJs = "/spotlight/" in url.lowercase(Locale.US)
+                val snapIsEmbedJs = snapIsSpotlightJs && "/embed" in url.lowercase(Locale.US)
+                // First ~24 chars of a /add/<user>/<id> snap URL are the SHARED Story ID!
+                // Match the UNIQUE part (full ID prefix up to 38 chars, or the segment right after ZwAA/wAA)!
+                val snapUniqueJs = when {
+                    snapIdFullJs.isBlank() -> ""
+                    "ZwAA" in snapIdFullJs -> snapIdFullJs.substringAfter("ZwAA").take(14)
+                    "wAA" in snapIdFullJs -> snapIdFullJs.substringAfter("wAA").take(14)
+                    snapIdFullJs.length > 26 -> snapIdFullJs.substring(20).take(14)
+                    else -> snapIdFullJs
+                }
+                val jsExtract =
+                    "(function(){" +
+                        "try{" +
+                        "var nd=document.getElementById('__NEXT_DATA__');" +
+                        "var ud=document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');" +
+                        "var domVids=Array.from(document.querySelectorAll('video,source')).map(function(v){return v.currentSrc||v.src||'';}).filter(Boolean);" +
+                        "var ogv=Array.from(document.querySelectorAll('meta[property=\"og:video\"],meta[property=\"og:video:secure_url\"]')).map(function(m){return m.getAttribute('content')||'';}).filter(Boolean);" +
+                        "var imgs=Array.from(document.querySelectorAll('meta[property=\"og:image\"],meta[property=\"twitter:image\"]')).map(function(m){return m.getAttribute('content')||'';})" +
+                        ".concat(Array.from(document.querySelectorAll('video')).map(function(v){return v.getAttribute('poster')||v.poster||'';}))" +
+                        ".concat(Array.from(document.querySelectorAll('link[rel=\"preload\"][as=\"image\"]')).map(function(l){return l.getAttribute('href')||'';}))" +
+                        ".filter(Boolean);" +
+                        "var targetFull='" + snapIdFullJs.take(40).replace("'", "") + "';" +
+                        "var targetUnique='" + snapUniqueJs.replace("'", "") + "';" +
+                        "var isSpot=" + (if (snapIsSpotlightJs) "true" else "false") + ";" +
+                        "var isSpotEmbed=" + (if (snapIsEmbedJs) "true" else "false") + ";" +
+                        "if(isSpotEmbed){try{var pb=document.querySelector('button[aria-label*=\"play\" i],[data-testid*=\"play\" i]');if(pb)pb.click();}catch(pe){}}" +
+                        "var exactHits=[];" +
+                        "var storyVideoHits=[];" +
+                        "var scriptHits=[];" +
+                        "var scripts=document.querySelectorAll('script');" +
+                        "for(var si=0;si<scripts.length;si++){" +
+                        "var st=scripts[si].textContent||'';" +
+                        "var unesc=st.replace(/\\\\\\//g,'/').replace(/\\\\u002F/gi,'/').replace(/\\\\u0026/gi,'&');" +
+                        "if(targetFull&&targetUnique){" +
+                        "var exactNeedle=unesc.indexOf(targetFull)>=0?targetFull:(unesc.indexOf(targetUnique)>=0?targetUnique:'');" +
+                        "if(exactNeedle){" +
+                        "var idx=unesc.indexOf(exactNeedle);" +
+                        "while(idx>=0&&exactHits.length<12){" +
+                        "var sl=unesc.slice(Math.max(0,idx-1200),Math.min(unesc.length,idx+2400));" +
+                        "var sm=sl.match(/https?:\\/\\/(?:cf-st|bolt-gcdn)\\.sc-cdn\\.net[^\\s\"'<>\\\\]+/g)||[];" +
+                        "for(var sj=0;sj<sm.length&&exactHits.length<12;sj++){exactHits.push(sm[sj]);}" +
+                        "idx=unesc.indexOf(exactNeedle,idx+exactNeedle.length);" +
+                        "}" +
+                        "}" +
+                        "}" +
+                        "if(st.indexOf('sc-cdn.net')>=0||st.indexOf('snapUrls')>=0||st.indexOf('videoMetadata')>=0||st.indexOf('contentUrl')>=0){" +
+                        "if(!nd&&st.trim().startsWith('{')&&st.length>200&&st.indexOf('props')>=0){nd={textContent:st};}" +
+                        "var ms=unesc.match(/https?:\\/\\/(?:cf-st|bolt-gcdn)\\.sc-cdn\\.net[^\\s\"'<>\\\\]+/g)||[];" +
+                        "for(var mi=0;mi<ms.length&&scriptHits.length<50;mi++){" +
+                        "var mu=ms[mi];" +
+                        "if(mu.indexOf('.1034.IRZXSOY')>=0||mu.indexOf('.1023.IRZXSOY')>=0||mu.indexOf('.27.IRZXSOY')>=0||mu.indexOf('.mp4')>=0){if(storyVideoHits.length<40)storyVideoHits.push(mu);}" +
+                        "scriptHits.push(mu);" +
+                        "}" +
+                        "}" +
+                        "}" +
+                        "var perfHits=[];" +
+                        "if(window.performance&&performance.getEntriesByType){" +
+                        "var entries=performance.getEntriesByType('resource')||[];" +
+                        "for(var pi=0;pi<entries.length;pi++){" +
+                        "var nm=entries[pi].name||'';" +
+                        "if((nm.indexOf('sc-cdn.net')>=0||nm.indexOf('tiktok')>=0)&&(nm.indexOf('.mp4')>=0||nm.indexOf('mime_type=video')>=0||nm.indexOf('/d/')>=0)){perfHits.push(nm);}" +
+                        "}" +
+                        "}" +
+                        "var vids=[];" +
+                        "var exactFound=false;" +
+                        "if(exactHits.length>0){vids=exactHits;exactFound=true;}" +
+                        "else if(isSpotEmbed){vids=ogv.concat(domVids).concat(perfHits).concat(storyVideoHits);}" +
+                        "else if(isSpot){vids=ogv.concat(domVids).concat(perfHits);}" +
+                        "else if(targetFull){vids=ogv.concat(domVids).concat(storyVideoHits);}" +
+                        "else{vids=ogv.concat(domVids).concat(perfHits).concat(scriptHits);}" +
+                        "var t=(document.querySelector('meta[property=\"og:title\"]')||{}).content||document.title||'';" +
+                        "var btxt=(document.body&&document.body.innerText?document.body.innerText.replace(/\\s+/g,' ').trim().slice(0,140):'');" +
+                        "return JSON.stringify({finalUrl:location.href,title:t,bodyText:btxt,exactFound:exactFound,nextData:nd?nd.textContent:'',universalData:ud?ud.textContent:'',videoUrls:vids,imageUrls:imgs,html:document.documentElement?document.documentElement.outerHTML.slice(0," + (if (isSnap) "450000" else "180000") + "):''});" +
+                        "}catch(e){return JSON.stringify({error:String(e)});}" +
+                        "})();"
+
+                var attempts = 0
+                val maxAttempts = (timeoutMs / 1000L).toInt().coerceIn(5, 16)
+                var sawHit = false
+                val mainHttpStatus = java.util.concurrent.atomic.AtomicInteger(0)
+
+                fun probe() {
+                    if (finished.get()) return
+                    attempts++
+                    try {
+                        wv.evaluateJavascript(jsExtract) { raw ->
+                            if (finished.get()) return@evaluateJavascript
+                            val parsed = try {
+                                // evaluateJavascript returns a JSON-encoded string literal
+                                val unq = if (raw != null && raw.startsWith("\"") && raw.endsWith("\"")) {
+                                    org.json.JSONArray("[$raw]").getString(0)
+                                } else raw.orEmpty()
+                                if (unq.startsWith("{")) org.json.JSONObject(unq) else null
+                            } catch (_: Exception) { null }
+
+                            val nd = parsed?.optString("nextData").orEmpty()
+                            val ud = parsed?.optString("universalData").orEmpty()
+                            val vList = mutableListOf<String>()
+                            parsed?.optJSONArray("videoUrls")?.let { arr ->
+                                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { vList.add(it) }
+                            }
+                            val iList = mutableListOf<String>()
+                            parsed?.optJSONArray("imageUrls")?.let { arr ->
+                                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { iList.add(it) }
+                            }
+                            val html = parsed?.optString("html").orEmpty()
+                            val hasUseful = ("snapUrls" in nd || "mediaUrl" in nd || "contentUrl" in nd ||
+                                "itemStruct" in ud || vList.any { it.startsWith("http") } ||
+                                intercepted.any { ".mp4" in it.lowercase() || "mime_type=video" in it.lowercase() })
+                            if (attempts <= 2 || hasUseful) {
+                                val diag = if (isSnap && !hasUseful && attempts >= 2) {
+                                    " title='${parsed?.optString("title").orEmpty().take(40)}' body='${parsed?.optString("bodyText").orEmpty().take(80)}' sc=${Regex("sc-cdn\\.net").findAll(html).count()}"
+                                } else ""
+                                ClipFetchApp.appendLog("WV", "probe #$attempts raw=${raw?.length ?: -1} useful=$hasUseful vids=${vList.size} html=${html.length} err=${parsed?.optString("error").orEmpty()}$diag")
+                            }
+
+                            if (hasUseful && !(isSnap && mainHttpStatus.get() == 404) && (sawHit || !waitForMedia || attempts >= 3)) {
+                                if (finished.compareAndSet(false, true)) {
+                                    resultRef.set(
+                                        WebPageFetchResult(
+                                            finalUrl = parsed?.optString("finalUrl").orEmpty().ifBlank { url },
+                                            html = html,
+                                            nextData = nd,
+                                            universalData = ud,
+                                            videoUrls = vList,
+                                            imageUrls = iList,
+                                            interceptedMedia = intercepted.toList(),
+                                            title = parsed?.optString("title").orEmpty(),
+                                            httpStatus = mainHttpStatus.get()
+                                        )
+                                    )
+                                    cleanup(wv)
+                                    latch.countDown()
+                                }
+                            } else {
+                                if (hasUseful) sawHit = true
+                                val dead404 = mainHttpStatus.get() == 404 && (!isSnap || attempts >= 2)
+                                if (attempts >= maxAttempts || (dead404 && (isSnap || (!hasUseful && attempts >= 2)))) {
+                                    if (finished.compareAndSet(false, true)) {
+                                        if (html.length > 500 || nd.isNotBlank() || ud.isNotBlank() || intercepted.isNotEmpty() || dead404) {
+                                            resultRef.set(
+                                                WebPageFetchResult(
+                                                    finalUrl = parsed?.optString("finalUrl").orEmpty().ifBlank { url },
+                                                    html = html,
+                                                    nextData = nd,
+                                                    universalData = ud,
+                                                    videoUrls = if (isSnap && mainHttpStatus.get() == 404) emptyList() else vList,
+                                                    imageUrls = if (isSnap && mainHttpStatus.get() == 404) emptyList() else iList,
+                                                    interceptedMedia = if (isSnap && mainHttpStatus.get() == 404) emptyList() else intercepted.toList(),
+                                                    title = parsed?.optString("title").orEmpty(),
+                                                    httpStatus = mainHttpStatus.get()
+                                                )
+                                            )
+                                        }
+                                        cleanup(wv)
+                                        latch.countDown()
+                                    }
+                                } else {
+                                    mainHandler.postDelayed({ probe() }, 950L)
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        if (finished.compareAndSet(false, true)) {
+                            cleanup(wv)
+                            latch.countDown()
+                        }
+                    }
+                }
+
+                wv.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?
+                    ): Boolean {
+                        val scheme = request?.url?.scheme?.lowercase(Locale.US).orEmpty()
+                        // Block snapchat://, intent://, market:// so the app can NEVER hijack our hidden WebView!
+                        if (scheme != "http" && scheme != "https") {
+                            ClipFetchApp.appendLog("WV", "Blocked redirect scheme: $scheme")
+                            return true
+                        }
+                        return false
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?
+                    ): android.webkit.WebResourceResponse? {
+                        val rUrl = request?.url?.toString().orEmpty()
+                        val low = rUrl.lowercase(Locale.US)
+                        if (low.startsWith("http") &&
+                            (("sc-cdn.net" in low && (".mp4" in low || "media" in low)) ||
+                                ("tiktok" in low && (".mp4" in low || "mime_type=video" in low)) ||
+                                ("video_url" in low))
+                        ) {
+                            intercepted.add(rUrl)
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    override fun onPageFinished(view: android.webkit.WebView?, loadedUrl: String?) {
+                        super.onPageFinished(view, loadedUrl)
+                        ClipFetchApp.appendLog("WV", "onPageFinished -> ${loadedUrl?.take(100)}")
+                        mainHandler.postDelayed({ probe() }, 900L)
+                    }
+
+                    var retryStep = 0
+                    override fun onReceivedHttpError(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        errorResponse: android.webkit.WebResourceResponse?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            val code = errorResponse?.statusCode ?: 0
+                            mainHttpStatus.set(code)
+                            ClipFetchApp.appendLog("WV", "HTTP $code on main frame: ${request.url?.toString()?.take(80)}")
+                            if ((code == 400 || code == 403) && view != null && retryStep < 2) {
+                                retryStep++
+                                val step = retryStep
+                                mainHandler.postDelayed({
+                                    if (finished.get()) return@postDelayed
+                                    mainHttpStatus.set(0)
+                                    if (step == 1) {
+                                        val stripped = url.substringBefore("?")
+                                        ClipFetchApp.appendLog("WV", "Retry #1 stock UA -> ${stripped.take(80)}")
+                                        view.settings.userAgentString = stockUa
+                                        view.loadUrl(stripped, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+                                    } else {
+                                        val stripped = url.substringBefore("?")
+                                        ClipFetchApp.appendLog("WV", "Retry #2 desktop Chrome/$chromeMajor UA")
+                                        view.settings.userAgentString = desktopUa
+                                        view.loadUrl(stripped, mapOf("Accept-Language" to "en-US,en;q=0.9", "Referer" to "https://www.snapchat.com/"))
+                                    }
+                                }, 450L)
+                            }
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        error: android.webkit.WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            ClipFetchApp.appendLog("WV", "ERR ${error?.errorCode} ${error?.description}")
+                        }
+                    }
+                }
+
+                ClipFetchApp.appendLog("WV", "loadUrl -> ${url.take(100)}")
+                activeHiddenWvCancel = {
+                    if (finished.compareAndSet(false, true)) {
+                        mainHandler.post { cleanup(webViewRef) }
+                        latch.countDown()
+                    }
+                }
+                root.addView(wv)
+                wv.loadUrl(url)
+                mainHandler.postDelayed({ probe() }, 2800L)
+                mainHandler.postDelayed({
+                    if (finished.compareAndSet(false, true)) {
+                        ClipFetchApp.appendLog("WV", "TIMEOUT attempts=$attempts intercepted=${intercepted.size}")
+                        cleanup(webViewRef)
+                        latch.countDown()
+                    }
+                }, timeoutMs + 2500L)
+            } catch (e: Exception) {
+                ClipFetchApp.appendLog("WV", "EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+                if (finished.compareAndSet(false, true)) {
+                    cleanup(webViewRef)
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(timeoutMs + 3500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            if (finished.compareAndSet(false, true)) {
+                mainHandler.post { cleanup(webViewRef) }
+            }
+        } finally {
+            activeHiddenWvCancel = null
+        }
+        return resultRef.get()
+    }
+
+    /**
+     * Same-origin authenticated Instagram API fetcher executed inside Chromium WebView so
+     * live session cookies, csrftoken, and real TLS/HTTP2 fingerprints work seamlessly.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun igFetchViaHiddenWebView(apiUrls: List<String>, username: String): Map<String, String> {
+        if (isFinishing || isDestroyed || apiUrls.isEmpty()) return emptyMap()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val outMap = java.util.concurrent.atomic.AtomicReference<Map<String, String>>(emptyMap())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var webViewRef: android.webkit.WebView? = null
+
+        fun cleanup(wv: android.webkit.WebView?) {
+            try {
+                (wv?.parent as? ViewGroup)?.removeView(wv)
+                wv?.stopLoading()
+                wv?.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        mainHandler.post {
+            try {
+                val root = findViewById<ViewGroup>(R.id.rootContainer)
+                val wv = android.webkit.WebView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(1, 1)
+                    visibility = View.INVISIBLE
+                    alpha = 0f
+                }
+                webViewRef = wv
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    userAgentString = MediaExtractors.MOBILE_UA
+                }
+                class Bridge {
+                    @android.webkit.JavascriptInterface
+                    fun onDone(jsonStr: String) {
+                        val map = linkedMapOf<String, String>()
+                        try {
+                            val obj = org.json.JSONObject(jsonStr)
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                map[k] = obj.optString(k, "")
+                            }
+                        } catch (_: Exception) {
+                        }
+                        if (finished.compareAndSet(false, true)) {
+                            outMap.set(map)
+                            mainHandler.post { cleanup(webViewRef) }
+                            latch.countDown()
+                        }
+                    }
+                }
+                wv.addJavascriptInterface(Bridge(), "CFBridge")
+                var fired = false
+                wv.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageFinished(view: android.webkit.WebView?, loadedUrl: String?) {
+                        super.onPageFinished(view, loadedUrl)
+                        if (fired || loadedUrl == null || "instagram.com" !in loadedUrl) return
+                        fired = true
+                        val urlsJson = org.json.JSONArray(apiUrls).toString()
+                        val script = """
+                            (async function(){
+                              var out = {};
+                              try {
+                                var m = document.cookie.match(/csrftoken=([^;]+)/);
+                                var csrf = m ? decodeURIComponent(m[1]) : '';
+                                var urls = $urlsJson;
+                                for (var i = 0; i < urls.length; i++) {
+                                  try {
+                                    var r = await fetch(urls[i], {
+                                      credentials: 'include',
+                                      headers: {
+                                        'X-IG-App-ID': '936619743392459',
+                                        'X-ASBD-ID': '129477',
+                                        'X-CSRFToken': csrf,
+                                        'X-Requested-With': 'XMLHttpRequest'
+                                      }
+                                    });
+                                    out[urls[i]] = await r.text();
+                                  } catch (e) {
+                                    out[urls[i]] = '';
+                                  }
+                                }
+                              } catch (e) {}
+                              CFBridge.onDone(JSON.stringify(out));
+                            })();
+                        """.trimIndent()
+                        view?.evaluateJavascript(script, null)
+                    }
+                }
+                root.addView(wv)
+                wv.loadUrl("https://www.instagram.com/$username/")
+                mainHandler.postDelayed({
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup(webViewRef)
+                        latch.countDown()
+                    }
+                }, 14000L)
+            } catch (_: Exception) {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup(webViewRef)
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(15000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        return outMap.get()
+    }
+
+    /**
+     * Navigates the real logged-in Chromium WebView directly to https://www.instagram.com/stories/<username>/
+     * Hooks fetch/XMLHttpRequest AND scans embedded <script type="application/json"> blobs so active
+     * stories are captured straight from Instagram's own live player (immune to doc_id rotations!).
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun fetchIgStoriesPageViaWebView(username: String, userId: String): List<String> {
+        if (isFinishing || isDestroyed) return emptyList()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val blobs = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var webViewRef: android.webkit.WebView? = null
+
+        fun cleanup(wv: android.webkit.WebView?) {
+            try {
+                (wv?.parent as? ViewGroup)?.removeView(wv)
+                wv?.stopLoading()
+                wv?.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        mainHandler.post {
+            try {
+                val root = findViewById<ViewGroup>(R.id.rootContainer)
+                val wv = android.webkit.WebView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(360, 640)
+                    visibility = View.INVISIBLE
+                    alpha = 0f
+                }
+                webViewRef = wv
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    userAgentString = MediaExtractors.MOBILE_UA
+                }
+                class StoryBridge {
+                    @android.webkit.JavascriptInterface
+                    fun onJson(raw: String) {
+                        val hasMedia = "video_versions" in raw || "image_versions2" in raw
+                        if (raw.length > 200 && (hasMedia || "xdt_api__v1__feed__reels_media" in raw)) {
+                            blobs.add(raw)
+                            ClipFetchApp.appendLog("IGStoryWV", "Captured JSON blob len=${raw.length} hasMedia=$hasMedia")
+                            try { java.io.File(cacheDir, "last_ig_story.json").writeText(raw.take(200_000)) } catch (_: Exception) {}
+                            if (hasMedia && finished.compareAndSet(false, true)) {
+                                mainHandler.postDelayed({
+                                    cleanup(webViewRef)
+                                    latch.countDown()
+                                }, 900L)
+                            }
+                        }
+                    }
+                }
+                wv.addJavascriptInterface(StoryBridge(), "CFStory")
+
+                val hookJs = """
+                    (function(){
+                      if (window.__cfStoryHooked) return;
+                      window.__cfStoryHooked = true;
+                      var origFetch = window.fetch;
+                      if (origFetch) {
+                        window.fetch = function() {
+                          return origFetch.apply(this, arguments).then(function(res) {
+                            try {
+                              var u = String(res.url || '');
+                              if (u.indexOf('graphql') >= 0 || u.indexOf('reels_media') >= 0 || u.indexOf('story') >= 0) {
+                                res.clone().text().then(function(t){ CFStory.onJson(t); }).catch(function(){});
+                              }
+                            } catch(e) {}
+                            return res;
+                          });
+                        };
+                      }
+                      var origOpen = XMLHttpRequest.prototype.open;
+                      XMLHttpRequest.prototype.open = function(m, u) {
+                        this.__cfUrl = String(u || '');
+                        return origOpen.apply(this, arguments);
+                      };
+                      var origSend = XMLHttpRequest.prototype.send;
+                      XMLHttpRequest.prototype.send = function() {
+                        this.addEventListener('load', function(){
+                          try {
+                            var u = this.__cfUrl || '';
+                            if (u.indexOf('graphql') >= 0 || u.indexOf('reels_media') >= 0 || u.indexOf('story') >= 0) {
+                              CFStory.onJson(String(this.responseText || ''));
+                            }
+                          } catch(e) {}
+                        });
+                        return origSend.apply(this, arguments);
+                      };
+                    })();
+                """.trimIndent()
+
+                val scanJs = """
+                    (function(){
+                      try {
+                        // Click "View story" confirmation button if Instagram shows it on mobile web!
+                        var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+                        for (var i = 0; i < btns.length; i++) {
+                          var tx = (btns[i].textContent || '').trim().toLowerCase();
+                          if (tx === 'view story' || tx === 'watch story' || tx.indexOf('view story') >= 0) {
+                            btns[i].click();
+                            break;
+                          }
+                        }
+                        // Scan embedded JSON scripts for xdt_api__v1__feed__reels_media / story items
+                        var sc = document.querySelectorAll('script[type="application/json"]');
+                        for (var j = 0; j < sc.length; j++) {
+                          var txt = sc[j].textContent || '';
+                          if (txt.indexOf('xdt_api__v1__feed__reels_media') >= 0 || txt.indexOf('video_versions') >= 0 || txt.indexOf('image_versions2') >= 0) {
+                            CFStory.onJson(txt);
+                          }
+                        }
+                      } catch(e) {}
+                    })();
+                """.trimIndent()
+
+                wv.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        view?.evaluateJavascript(hookJs, null)
+                    }
+
+                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        view?.evaluateJavascript(hookJs, null)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 1200L)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 3000L)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 5500L)
+                    }
+                }
+                root.addView(wv)
+                wv.loadUrl("https://www.instagram.com/stories/$username/")
+                mainHandler.postDelayed({
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup(webViewRef)
+                        latch.countDown()
+                    }
+                }, 13000L)
+            } catch (_: Exception) {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup(webViewRef)
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(14500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        return blobs.toList()
+    }
+
+    /**
+     * Authenticated hidden Chromium WebView loader for Facebook Stories (facebook.com/stories/...).
+     * Captures GraphQL/XHR JSON blobs, embedded <script type="application/json"> blobs, and live DOM
+     * <video>/<img> story media so both public and logged-in private Facebook stories download cleanly.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun fetchFbStoriesPageViaWebView(storyUrl: String): List<String> {
+        if (isFinishing || isDestroyed) return emptyList()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val results = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val foundMedia = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        var webViewRef: android.webkit.WebView? = null
+
+        fun cleanup(wv: android.webkit.WebView?) {
+            try {
+                (wv?.parent as? ViewGroup)?.removeView(wv)
+                wv?.stopLoading()
+                wv?.destroy()
+            } catch (_: Exception) {
+            }
+        }
+
+        mainHandler.post {
+            try {
+                val root = findViewById<ViewGroup>(R.id.rootContainer)
+                val wv = android.webkit.WebView(this).apply {
+                    layoutParams = FrameLayout.LayoutParams(390, 844)
+                    visibility = View.INVISIBLE
+                    alpha = 0f
+                }
+                webViewRef = wv
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(wv, true)
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    mediaPlaybackRequiresUserGesture = false
+                    userAgentString = MediaExtractors.MOBILE_UA
+                }
+                class FbStoryBridge {
+                    @android.webkit.JavascriptInterface
+                    fun onData(raw: String) {
+                        if (raw.length < 10) return
+                        results.add(raw)
+                        val isMedia = raw.startsWith("VID:") ||
+                            "browser_native_hd_url" in raw ||
+                            "browser_native_sd_url" in raw ||
+                            "playable_url" in raw ||
+                            "hd_src" in raw ||
+                            "sd_src" in raw
+                        if (isMedia && foundMedia.compareAndSet(false, true)) {
+                            ClipFetchApp.appendLog("FBStoryWV", "Captured Facebook story media blob len=${raw.length}")
+                            mainHandler.postDelayed({
+                                if (finished.compareAndSet(false, true)) {
+                                    cleanup(webViewRef)
+                                    latch.countDown()
+                                }
+                            }, 1800L)
+                        }
+                    }
+                }
+                wv.addJavascriptInterface(FbStoryBridge(), "CFFbStory")
+
+                val hookJs = """
+                    (function(){
+                      if (window.__cfFbHooked) return;
+                      window.__cfFbHooked = true;
+                      var origFetch = window.fetch;
+                      if (origFetch) {
+                        window.fetch = function() {
+                          return origFetch.apply(this, arguments).then(function(res) {
+                            try {
+                              var u = String(res.url || '');
+                              if (u.indexOf('graphql') >= 0 || u.indexOf('stor') >= 0) {
+                                res.clone().text().then(function(t){ if (t && t.length > 100) CFFbStory.onData(t); }).catch(function(){});
+                              }
+                            } catch(e) {}
+                            return res;
+                          });
+                        };
+                      }
+                      var origOpen = XMLHttpRequest.prototype.open;
+                      XMLHttpRequest.prototype.open = function(m, u) {
+                        this.__cfFbUrl = String(u || '');
+                        return origOpen.apply(this, arguments);
+                      };
+                      var origSend = XMLHttpRequest.prototype.send;
+                      XMLHttpRequest.prototype.send = function() {
+                        this.addEventListener('load', function(){
+                          try {
+                            var u = this.__cfFbUrl || '';
+                            if (u.indexOf('graphql') >= 0 || u.indexOf('stor') >= 0) {
+                              var rt = String(this.responseText || '');
+                              if (rt.length > 100) CFFbStory.onData(rt);
+                            }
+                          } catch(e) {}
+                        });
+                        return origSend.apply(this, arguments);
+                      };
+                    })();
+                """.trimIndent()
+
+                val scanJs = """
+                    (function(){
+                      try {
+                        if (document.title) CFFbStory.onData('TITLE:' + document.title);
+                        var btns = Array.from(document.querySelectorAll('button, [role="button"], a'));
+                        for (var i = 0; i < btns.length; i++) {
+                          var tx = (btns[i].textContent || '').trim().toLowerCase();
+                          if (tx === 'view story' || tx === 'watch story' || tx === 'tap to view story' || tx === 'see story') {
+                            btns[i].click();
+                            break;
+                          }
+                        }
+                        var vids = document.querySelectorAll('video, video source');
+                        for (var v = 0; v < vids.length; v++) {
+                          var vs = vids[v].currentSrc || vids[v].getAttribute('src') || '';
+                          if (vs.indexOf('http') === 0) CFFbStory.onData('VID:' + vs);
+                        }
+                        var imgs = document.querySelectorAll('img');
+                        for (var im = 0; im < imgs.length; im++) {
+                          var iu = imgs[im].currentSrc || imgs[im].getAttribute('src') || '';
+                          if (iu.indexOf('scontent') >= 0 && (imgs[im].naturalWidth >= 300 || imgs[im].clientWidth >= 180)) {
+                            CFFbStory.onData('IMG:' + iu);
+                          }
+                        }
+                        var scripts = document.querySelectorAll('script');
+                        for (var j = 0; j < scripts.length; j++) {
+                          var txt = scripts[j].textContent || '';
+                          if (txt.indexOf('browser_native_') >= 0 || txt.indexOf('playable_url') >= 0 || txt.indexOf('hd_src') >= 0 || txt.indexOf('scontent') >= 0) {
+                            if (txt.length > 150 && txt.length < 600000) CFFbStory.onData(txt);
+                          }
+                        }
+                      } catch(e) {}
+                    })();
+                """.trimIndent()
+
+                wv.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        view?.evaluateJavascript(hookJs, null)
+                    }
+
+                    override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        view?.evaluateJavascript(hookJs, null)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 1200L)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 3200L)
+                        mainHandler.postDelayed({ view?.evaluateJavascript(scanJs, null) }, 5800L)
+                    }
+
+                    override fun onLoadResource(view: android.webkit.WebView?, url: String?) {
+                        super.onLoadResource(view, url)
+                        val u = url.orEmpty()
+                        val low = u.lowercase(Locale.US)
+                        if (u.startsWith("http") && ("fbcdn.net" in low || "video" in low) && ".mp4" in low && "audio" !in low) {
+                            results.add("VID:$u")
+                            if (foundMedia.compareAndSet(false, true)) {
+                                mainHandler.postDelayed({
+                                    if (finished.compareAndSet(false, true)) {
+                                        cleanup(webViewRef)
+                                        latch.countDown()
+                                    }
+                                }, 1800L)
+                            }
+                        }
+                    }
+                }
+                activeHiddenWvCancel = {
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup(webViewRef)
+                        latch.countDown()
+                    }
+                }
+                root.addView(wv)
+                wv.loadUrl(storyUrl)
+                mainHandler.postDelayed({
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup(webViewRef)
+                        latch.countDown()
+                    }
+                }, 14000L)
+            } catch (_: Exception) {
+                if (finished.compareAndSet(false, true)) {
+                    cleanup(webViewRef)
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(15500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+        }
+        activeHiddenWvCancel = null
+        return results.toList()
+    }
+
     private fun bindViews() {
         txtEngineStatus = findViewById(R.id.txtEngineStatus)
+        btnVpnTop = findViewById(R.id.btnVpnTop)
         btnUpdate = findViewById(R.id.btnUpdate)
         btnRefresh = findViewById(R.id.btnRefresh)
         btnSettings = findViewById(R.id.btnSettings)
@@ -1043,6 +2117,11 @@ class MainActivity : AppCompatActivity() {
         switchAccurate = findViewById(R.id.switchAccurate)
 
         formatCard = findViewById(R.id.formatCard)
+        storySelectorSection = findViewById(R.id.storySelectorSection)
+        txtStorySelectorLabel = findViewById(R.id.txtStorySelectorLabel)
+        btnDownloadAllStories = findViewById(R.id.btnDownloadAllStories)
+        storySectionsWrap = findViewById(R.id.storySectionsWrap)
+        storyStripContainer = findViewById(R.id.storyStripContainer)
         tabVideo = findViewById(R.id.tabVideo)
         tabAudio = findViewById(R.id.tabAudio)
         tabPhoto = findViewById(R.id.tabPhoto)
@@ -1171,9 +2250,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnSettings.setOnClickListener { showSettingsDialog() }
+        btnVpnTop.setOnClickListener { showVpnControlDialog() }
+        listOf(btnVpnTop, btnUpdate, btnRefresh, btnSettings).forEach { attachPressSpring(it, strong = true) }
         listOf(btnLoad, btnPaste, btnDownload, btnPauseResume, btnCancel).forEach { attachPressSpring(it) }
 
         btnClearUrl.setOnClickListener {
+            cancelActiveFetch()
             urlInput.setText("")
             lastAutoLoadedUrl = ""
             showError(null)
@@ -1249,9 +2331,14 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Photo carousel & fullscreen lightbox
-        btnPhotoPrev.setOnClickListener { shiftPhotoPreview(-1) }
-        btnPhotoNext.setOnClickListener { shiftPhotoPreview(1) }
+        // Photo / Story carousel & fullscreen lightbox
+        btnPhotoPrev.setOnClickListener {
+            if ((currentMedia?.storyItems?.size ?: 0) > 1) shiftStoryPreview(-1) else shiftPhotoPreview(-1)
+        }
+        btnPhotoNext.setOnClickListener {
+            if ((currentMedia?.storyItems?.size ?: 0) > 1) shiftStoryPreview(1) else shiftPhotoPreview(1)
+        }
+        btnDownloadAllStories.setOnClickListener { downloadAllStories() }
         btnFullscreen.setOnClickListener { openLightbox() }
         imgThumb.setOnClickListener {
             val media = currentMedia ?: return@setOnClickListener
@@ -1420,17 +2507,35 @@ class MainActivity : AppCompatActivity() {
         return extractUrl(urlInput.text.toString().trim()) == extracted
     }
 
+    private fun cancelActiveFetch() {
+        autoLoadJob?.cancel()
+        autoLoadJob = null
+        activeFetchJob?.cancel()
+        activeFetchJob = null
+        activeHiddenWvCancel?.invoke()
+        activeHiddenWvCancel = null
+        isFetching = false
+        activeFetchUrl = ""
+        btnLoad.isEnabled = true
+        btnLoad.text = "Load Media"
+    }
+
     private fun resetUi() {
+        cancelActiveFetch()
         cancelActiveDownload()
         releaseSpotifyPlayer()
         releaseVideoPreview()
         currentMedia = null
+        currentStoryIndex = 0
+        selectedStoryIndices.clear()
+        isStoryRawOpen = false
         lastAutoLoadedUrl = ""
         urlInput.setText("")
         showError(null)
         spotifyCard.visibility = View.GONE
         previewCard.visibility = View.GONE
         trimCard.visibility = View.GONE
+        storySelectorSection.visibility = View.GONE
         formatCard.visibility = View.GONE
         progressCard.visibility = View.GONE
         txtSizeBadge.visibility = View.GONE
@@ -1574,6 +2679,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyModeVisibility() {
         val media = currentMedia
+        val isMultiStory = (media?.storyItems?.size ?: 0) > 1
+        val tabBar = findViewById<View>(R.id.modeTabBar)
+        if (isMultiStory) {
+            // Simple, clutter-free multi-story mode: NO redundant Photos tab, NO IMAGE FORMAT, NO duplicate SELECT PHOTOS grid!
+            tabBar?.visibility = View.GONE
+            panelStandard.visibility = View.GONE
+            photoSection.visibility = View.GONE
+            switchCompatMp4.visibility = View.GONE
+            gifOptions.visibility = View.GONE
+            if (isStoryRawOpen && selectedMode == "raw") {
+                panelRaw.visibility = View.VISIBLE
+                trimCard.visibility = if (media != null && media.durationSec > 0) View.VISIBLE else View.GONE
+                restoreVideoPreviewHeader()
+            } else {
+                panelRaw.visibility = View.GONE
+                if (media?.hasPhotos == true) {
+                    trimCard.visibility = View.GONE
+                    releaseVideoPreview()
+                    updatePhotoPreviewUi()
+                } else {
+                    trimCard.visibility = if (media != null && media.durationSec > 0) View.VISIBLE else View.GONE
+                    restoreVideoPreviewHeader()
+                }
+            }
+            return
+        }
+        tabBar?.visibility = View.VISIBLE
         if (selectedMode == "raw") {
             panelStandard.visibility = View.GONE
             panelRaw.visibility = View.VISIBLE
@@ -1625,6 +2757,7 @@ class MainActivity : AppCompatActivity() {
                 playerCaptureRow.visibility = View.VISIBLE
             }
         }
+        updateStoryCarouselArrows()
     }
 
     // --- Real Hardware-Decoded Video+Audio Preview (Media3 ExoPlayer) ---
@@ -1679,7 +2812,8 @@ class MainActivity : AppCompatActivity() {
         val media = currentMedia
         if (media != null) {
             val low = media.url.lowercase(Locale.US)
-            if ("/shorts/" in low || "/reel/" in low || "/reels/" in low || media.platform == "instagram") return true
+            if ("/shorts/" in low || "/reel/" in low || "/reels/" in low || "/spotlight/" in low ||
+            media.platform in listOf("instagram", "snapchat", "tiktok")) return true
         }
         // Default safely to portrait when unknown so phone videos don't unexpectedly flip sideways
         return true
@@ -2278,12 +3412,23 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val avail = currentMedia?.availableQualities.orEmpty()
-                val qualities = if (avail.isNotEmpty()) listOf("best") + avail.map { it.toString() } else allVideoQualities
+                val singleUnknownFmt = avail.isEmpty() && (currentMedia?.formats?.size == 1)
+                val qualities = when {
+                    avail.size == 1 -> listOf(avail[0].toString())
+                    singleUnknownFmt -> listOf("best")
+                    avail.isNotEmpty() -> listOf("best") + avail.map { it.toString() }
+                    else -> allVideoQualities
+                }
                 if (selectedVideoQuality !in qualities) {
                     selectedVideoQuality = qualities.firstOrNull { it == "1080" } ?: qualities.first()
                 }
                 qualities.forEach { q ->
-                    val lbl = when (q) { "best" -> "Best"; "2160" -> "4K"; else -> "${q}p" }
+                    val lbl = when {
+                        q == "best" && singleUnknownFmt -> "Original"
+                        q == "best" -> "Best"
+                        q == "2160" -> "4K"
+                        else -> "${q}p"
+                    }
                     val chip = makeStyledChip(lbl, q == selectedVideoQuality)
                     chip.setOnClickListener {
                         selectedVideoQuality = q
@@ -2374,15 +3519,65 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun allRawFormatsForMedia(media: LoadedMedia?): List<FormatInfo> {
+        if (media == null) return emptyList()
+        if (media.storyItems.size > 1) {
+            return media.storyItems.mapIndexed { idx, si ->
+                if (si.isVideo) {
+                    FormatInfo(
+                        formatId = "story-${idx + 1}",
+                        ext = "mp4",
+                        kind = "video+audio",
+                        width = si.width,
+                        height = si.height,
+                        fps = 0,
+                        vcodec = si.vcodec,
+                        acodec = si.acodec,
+                        protocol = "https",
+                        tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
+                        filesize = si.filesize,
+                        exactSize = si.exactSize,
+                        url = si.url,
+                        note = "Story ${idx + 1}/${media.storyItems.size} · Clean MP4",
+                        httpHeaders = si.httpHeaders
+                    )
+                } else {
+                    FormatInfo(
+                        formatId = "story-${idx + 1}",
+                        ext = "jpg",
+                        kind = "photo",
+                        width = si.width,
+                        height = si.height,
+                        fps = 0,
+                        vcodec = "none",
+                        acodec = "none",
+                        protocol = "https",
+                        tbr = 0.0,
+                        filesize = si.filesize,
+                        exactSize = si.exactSize,
+                        url = si.url,
+                        note = "Story ${idx + 1}/${media.storyItems.size} · Original Photo",
+                        httpHeaders = si.httpHeaders
+                    )
+                }
+            }
+        }
+        return media.formats
+    }
+
     private fun rebuildRawList() {
         rawListContainer.removeAllViews()
-        val formats = currentMedia?.formats.orEmpty()
+        val formats = allRawFormatsForMedia(currentMedia)
             .filter { selectedRawFilter == "all" || it.kind == selectedRawFilter }
             .sortedWith(
-                compareByDescending<FormatInfo> { if (it.kind == "video+audio") 2 else if (it.kind == "video") 1 else 0 }
-                    .thenByDescending { it.height }
-                    .thenByDescending { it.tbr }
-                    .thenByDescending { it.filesize }
+                if ((currentMedia?.storyItems?.size ?: 0) > 1) {
+                    compareBy<FormatInfo> { it.formatId.removePrefix("story-").toIntOrNull() ?: 999 }
+                } else {
+                    compareByDescending<FormatInfo> { if (it.kind == "video+audio") 2 else if (it.kind == "video") 1 else 0 }
+                        .thenByDescending { it.height }
+                        .thenByDescending { it.tbr }
+                        .thenByDescending { it.filesize }
+                }
             )
 
         if (formats.isEmpty()) {
@@ -2442,11 +3637,13 @@ class MainActivity : AppCompatActivity() {
             val typeColor = when (f.kind) {
                 "video+audio" -> if (p.isDark) "#22C55E" else "#15803D"
                 "video" -> if (p.isDark) "#60A5FA" else "#1D4ED8"
+                "photo" -> if (p.isDark) "#C084FC" else "#7E22CE"
                 else -> if (p.isDark) "#F59E0B" else "#B45309"
             }
             val typeLabel = when (f.kind) {
                 "video+audio" -> "V+A"
                 "video" -> "VID"
+                "photo" -> "PHOTO"
                 else -> "AUD"
             }
             topLine.addView(TextView(this).apply {
@@ -2465,6 +3662,7 @@ class MainActivity : AppCompatActivity() {
             leftCol.addView(topLine)
 
             val subParts = mutableListOf<String>()
+            if (f.note.isNotBlank() && f.formatId.startsWith("story-")) subParts.add(f.note)
             if (f.vcodec != "none") subParts.add(f.vcodec.substringBefore("."))
             if (f.acodec != "none") subParts.add(f.acodec.substringBefore("."))
             if (f.tbr > 0) subParts.add("${f.tbr.toInt()}k")
@@ -2862,7 +4060,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun extractUrl(text: String): String? {
         val regex = Regex(
-            """https?://(?:www\.|m\.|music\.|mobile\.|open\.)?(?:youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|spotify\.com|spotify\.link)/\S+""",
+            """https?://(?:www\.|m\.|music\.|mobile\.|open\.|t\.|vt\.|vm\.|story\.)?(?:youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|spotify\.com|spotify\.link|snapchat\.com|tiktok\.com)/\S+""",
             RegexOption.IGNORE_CASE
         )
         return regex.find(text)?.value?.trimEnd(')', ',', '.', ';', '!', '?')
@@ -2938,6 +4136,8 @@ class MainActivity : AppCompatActivity() {
         // Prevent duplicate concurrent Python/yt-dlp spawns (which double CPU time on mobile!)
         if (isFetching && activeFetchUrl == url) return
         autoLoadJob?.cancel()
+        activeFetchJob?.cancel()
+        activeHiddenWvCancel?.invoke()
         sizeProbeJob?.cancel()
         probedUrls.clear()
         isFetching = true
@@ -2949,13 +4149,16 @@ class MainActivity : AppCompatActivity() {
         btnLoad.isEnabled = false
         btnLoad.text = "Loading…"
 
-        lifecycleScope.launch {
+        activeFetchJob = lifecycleScope.launch {
             try {
                 val media = withContext(Dispatchers.IO) { MediaExtractors.extract(url, forceRefresh = forceRefresh) }
                 if (activeFetchUrl != url) return@launch
                 currentMedia = media
                 lastAutoLoadedUrl = url
                 currentPhotoIndex = 0
+                currentStoryIndex = 0
+                selectedStoryIndices.clear()
+                isStoryRawOpen = false
                 selectedPhotoIndices.clear()
                 for (i in media.photos.indices) selectedPhotoIndices.add(i)
                 inputRawId.setText("")
@@ -2988,14 +4191,25 @@ class MainActivity : AppCompatActivity() {
                         })
                     }
                     detectMediaAspectDims(media)?.let { (w, h) -> applyPreviewAspectRatio(videoPreview, w, h) }
-                    badgePlatform.text = if (media.platform == "twitter") "X / TWITTER" else media.platform.uppercase(Locale.US)
+                    badgePlatform.text = when (media.platform) {
+                        "twitter" -> "X / TWITTER"
+                        "snapchat" -> "SNAPCHAT"
+                        "tiktok" -> "TIKTOK"
+                        else -> media.platform.uppercase(Locale.US)
+                    }
                     badgePlatform.backgroundTintList = ColorStateList.valueOf(
                         when (media.platform) {
                             "instagram" -> Color.parseColor("#E1306C")
                             "facebook" -> Color.parseColor("#1877F2")
                             "twitter" -> Color.parseColor("#1F2937")
+                            "snapchat" -> Color.parseColor("#FFFC00")
+                            "tiktok" -> Color.parseColor("#00E5DB")
                             else -> Color.parseColor("#FF4747")
                         }
+                    )
+                    badgePlatform.setTextColor(
+                        if (media.platform in listOf("snapchat", "tiktok")) Color.parseColor("#111827")
+                        else Color.WHITE
                     )
                     badgeDuration.text = if (media.durationSec > 0) formatClock(media.durationSec) else ""
                     badgeDuration.visibility = if (media.durationSec > 0 && media.hasVideos) View.VISIBLE else View.GONE
@@ -3029,27 +4243,59 @@ class MainActivity : AppCompatActivity() {
                     if (qInt != null && qInt !in media.availableQualities) {
                         selectedVideoQuality = media.availableQualities.first().toString()
                     }
+                } else if (media.availableQualities.isEmpty()) {
+                    selectedVideoQuality = "best"
                 }
 
                 smoothShowCard(formatCard)
                 updateTabStyles()
                 applyModeVisibility()
                 rebuildFormatChips()
+                if (media.storyItems.size > 1) {
+                    rebuildStorySelectorStrip()
+                    storySelectorSection.visibility = View.VISIBLE
+                    applyActiveStorySelection(0)
+                } else {
+                    storySelectorSection.visibility = View.GONE
+                }
                 if (media.hasPhotos) {
                     rebuildPhotoGrid()
                     updatePhotoPreviewUi()
                 }
                 if (media.formats.isNotEmpty()) rebuildRawList()
                 updateClipBadgeAndSummary()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                showError(e.message ?: "Could not load media.")
+                if (activeFetchUrl == url) {
+                    clearLoadedMediaOnError()
+                    showError(e.message ?: "Could not load media.")
+                }
             } finally {
-                isFetching = false
-                activeFetchUrl = ""
-                btnLoad.isEnabled = true
-                btnLoad.text = "Load Media"
+                if (activeFetchUrl == url || activeFetchUrl.isBlank()) {
+                    isFetching = false
+                    activeFetchUrl = ""
+                    btnLoad.isEnabled = true
+                    btnLoad.text = "Load Media"
+                }
             }
         }
+    }
+
+    private fun clearLoadedMediaOnError() {
+        releaseSpotifyPlayer()
+        releaseVideoPreview()
+        currentMedia = null
+        currentStoryIndex = 0
+        selectedStoryIndices.clear()
+        isStoryRawOpen = false
+        inputRawId.setText("")
+        spotifyCard.visibility = View.GONE
+        previewCard.visibility = View.GONE
+        trimCard.visibility = View.GONE
+        storySelectorSection.visibility = View.GONE
+        formatCard.visibility = View.GONE
+        txtSizeBadge.visibility = View.GONE
     }
 
     // --- Spotify Mini-Player ---
@@ -3349,6 +4595,452 @@ class MainActivity : AppCompatActivity() {
         updateSummaryAndSize()
     }
 
+    // --- Multi-Story Selector Strip (Instagram Stories & Snapchat Stories) ---
+
+    private fun updateStoryCarouselArrows() {
+        val total = currentMedia?.storyItems?.size ?: 0
+        if (total > 1) {
+            btnPhotoPrev.visibility = View.VISIBLE
+            btnPhotoNext.visibility = View.VISIBLE
+            badgePhotoCounter.visibility = View.VISIBLE
+            badgePhotoCounter.text = "Story ${currentStoryIndex + 1} / $total"
+        }
+    }
+
+    private fun shiftStoryPreview(delta: Int) {
+        val total = currentMedia?.storyItems?.size ?: 0
+        if (total <= 1) return
+        val next = (currentStoryIndex + delta + total) % total
+        applyActiveStorySelection(next)
+    }
+
+    private fun buildMediaForStory(base: LoadedMedia, idx: Int): LoadedMedia {
+        val items = base.storyItems
+        if (items.isEmpty()) return base
+        val safeIdx = idx.coerceIn(0, items.lastIndex)
+        val si = items[safeIdx]
+        val tier = if (si.isVideo) {
+            val short = minOf(si.width, si.height)
+            when {
+                si.width <= 0 || si.height <= 0 -> 0
+                short >= 1800 -> 2160
+                short >= 1200 -> 1440
+                short >= 900 -> 1080
+                short >= 620 -> 720
+                short >= 480 -> 540
+                short >= 400 -> 480
+                short >= 300 -> 360
+                short >= 200 -> 240
+                else -> 144
+            }
+        } else 0
+        val fList = if (si.isVideo) {
+            listOf(
+                FormatInfo(
+                    formatId = "story-${safeIdx + 1}",
+                    ext = "mp4",
+                    kind = "video+audio",
+                    width = si.width,
+                    height = si.height,
+                    fps = 0,
+                    vcodec = si.vcodec,
+                    acodec = si.acodec,
+                    protocol = "https",
+                    tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
+                    filesize = si.filesize,
+                    exactSize = si.exactSize,
+                    url = si.url,
+                    note = "Story ${safeIdx + 1}/${items.size}",
+                    httpHeaders = si.httpHeaders
+                )
+            )
+        } else emptyList()
+        val pList = if (!si.isVideo) {
+            listOf(PhotoItem(1, si.url, si.width, si.height, "jpg", si.filesize, si.exactSize))
+        } else emptyList()
+        return base.copy(
+            mediaType = if (si.isVideo) "video" else "photo",
+            durationSec = si.durationSec,
+            thumbUrl = si.thumbUrl ?: si.url,
+            hasVideos = si.isVideo,
+            hasPhotos = !si.isVideo,
+            availableQualities = if (tier > 0) listOf(tier) else emptyList(),
+            formats = fList,
+            photos = pList,
+            previewUrl = if (si.isVideo) si.url else null,
+            previewHeaders = si.httpHeaders
+        )
+    }
+
+    private fun applyActiveStorySelection(idx: Int) {
+        val base = currentMedia ?: return
+        val items = base.storyItems
+        if (items.isEmpty()) return
+        val safeIdx = idx.coerceIn(0, items.lastIndex)
+        currentStoryIndex = safeIdx
+        val si = items[safeIdx]
+        val updated = buildMediaForStory(base, safeIdx)
+        currentMedia = updated
+        currentPhotoIndex = 0
+        selectedPhotoIndices.clear()
+        for (i in updated.photos.indices) selectedPhotoIndices.add(i)
+
+        releaseVideoPreview()
+        currentVideoWidth = si.width
+        currentVideoHeight = si.height
+        previewQualityOptions = buildPreviewQualityOptions(updated)
+        activePreviewQualityLabel = "Auto"
+
+        imgThumb.visibility = View.VISIBLE
+        videoPreview.visibility = View.GONE
+        imgThumb.load(updated.thumbUrl) { crossfade(true) }
+        if (si.width > 0 && si.height > 0) {
+            applyPreviewAspectRatio(videoPreview, si.width, si.height)
+        }
+        badgeDuration.text = if (si.isVideo && si.durationSec > 0) formatClock(si.durationSec) else ""
+        badgeDuration.visibility = if (si.isVideo && si.durationSec > 0) View.VISIBLE else View.GONE
+
+        tabVideo.visibility = if (updated.hasVideos) View.VISIBLE else View.GONE
+        tabAudio.visibility = if (updated.hasVideos) View.VISIBLE else View.GONE
+        tabPhoto.visibility = if (updated.hasPhotos) View.VISIBLE else View.GONE
+        tabRaw.visibility = if (updated.formats.isNotEmpty()) View.VISIBLE else View.GONE
+
+        selectedMode = if (si.isVideo) "video" else "photo"
+        selectedVideoQuality = updated.availableQualities.firstOrNull()?.toString() ?: "best"
+
+        setupTrimForMedia(updated)
+        updateTabStyles()
+        applyModeVisibility()
+        rebuildFormatChips()
+        if (updated.hasPhotos) {
+            rebuildPhotoGrid()
+            updatePhotoPreviewUi()
+        }
+        if (updated.formats.isNotEmpty()) rebuildRawList()
+        rebuildStorySelectorStrip()
+        updateStoryCarouselArrows()
+        updateClipBadgeAndSummary()
+    }
+
+    private fun buildStoryTileCard(
+        idx: Int,
+        si: StoryItem,
+        active: Boolean,
+        p: ThemeColors,
+        d: Float
+    ): View {
+        val checked = idx in selectedStoryIndices
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val lp = LinearLayout.LayoutParams((78f * d).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.marginEnd = (8f * d).toInt()
+            layoutParams = lp
+            setPadding((4f * d).toInt(), (4f * d).toInt(), (4f * d).toInt(), (6f * d).toInt())
+            background = makeRoundedBg(
+                fill = if (active || checked) p.chipActiveBg else p.inputBg,
+                stroke = if (active) p.accent else if (checked) Color.parseColor("#22C55E") else p.inputBorder,
+                radiusDp = 10f,
+                strokeDp = if (active || checked) 2f else 1f
+            )
+            setOnClickListener {
+                if (currentStoryIndex != idx) applyActiveStorySelection(idx)
+            }
+        }
+
+        val imgWrap = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (88f * d).toInt())
+        }
+        val iv = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(Color.BLACK)
+            load(si.thumbUrl ?: si.url) { crossfade(true) }
+        }
+        val kindBadge = TextView(this).apply {
+            text = if (si.isVideo) {
+                if (si.durationSec > 0) "▶ ${si.durationSec}s" else "▶ VID"
+            } else "PHOTO"
+            setTextColor(Color.WHITE)
+            textSize = 9f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding((5f * d).toInt(), (2f * d).toInt(), (5f * d).toInt(), (2f * d).toInt())
+            background = makeRoundedBg(Color.parseColor("#B3000000"), null, 4f)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            ).apply { setMargins((3f * d).toInt(), 0, 0, (3f * d).toInt()) }
+        }
+        val numBadge = TextView(this).apply {
+            text = "${idx + 1}"
+            setTextColor(Color.WHITE)
+            textSize = 9.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding((5f * d).toInt(), (1f * d).toInt(), (5f * d).toInt(), (1f * d).toInt())
+            background = makeRoundedBg(if (active) p.accent else Color.parseColor("#B3000000"), null, 4f)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { setMargins(0, (3f * d).toInt(), (3f * d).toInt(), 0) }
+        }
+        // Unified multi-select checkbox on EVERY story card (videos AND photos!)
+        val cb = TextView(this).apply {
+            text = if (checked) "✓" else ""
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(
+                fill = if (checked) Color.parseColor("#22C55E") else Color.parseColor("#99000000"),
+                stroke = if (checked) Color.parseColor("#22C55E") else Color.WHITE,
+                radiusDp = 11f,
+                strokeDp = 1.2f
+            )
+            layoutParams = FrameLayout.LayoutParams((22f * d).toInt(), (22f * d).toInt(), Gravity.TOP or Gravity.START).apply {
+                setMargins((3f * d).toInt(), (3f * d).toInt(), 0, 0)
+            }
+            setOnClickListener {
+                if (idx in selectedStoryIndices) selectedStoryIndices.remove(idx)
+                else selectedStoryIndices.add(idx)
+                rebuildStorySelectorStrip()
+                updateSummaryAndSize()
+            }
+        }
+        imgWrap.addView(iv)
+        imgWrap.addView(kindBadge)
+        imgWrap.addView(numBadge)
+        imgWrap.addView(cb)
+
+        card.addView(imgWrap)
+        val szLabel = TextView(this).apply {
+            text = if (si.filesize > 0L) formatBytes(si.filesize) else if (si.isVideo) "MP4" else "JPG"
+            setTextColor(if (active) p.text else p.textSoft)
+            textSize = 9.5f
+            setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            maxLines = 1
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (4f * d).toInt()
+            }
+        }
+        card.addView(szLabel)
+        return card
+    }
+
+    private fun downloadSelectedStories(indicesOverride: List<Int>? = null) {
+        val base = currentMedia ?: return
+        val items = base.storyItems
+        val chosen = (indicesOverride ?: selectedStoryIndices.sorted()).filter { it in items.indices }
+        if (chosen.isEmpty()) return
+        autoHideProgressJob?.cancel()
+        val stemBase = base.author.removePrefix("@").ifBlank { base.title.substringBefore(" (") }
+        chosen.forEach { idx ->
+            val si = items[idx]
+            val singleMedia = buildMediaForStory(base, idx).copy(title = "$stemBase Story ${idx + 1}")
+            downloadQueue.add(
+                DownloadTask(
+                    media = singleMedia,
+                    mode = if (si.isVideo) "video" else "photo",
+                    videoFormat = "mp4",
+                    videoQuality = singleMedia.availableQualities.firstOrNull()?.toString() ?: "best",
+                    audioFormat = selectedAudioFormat,
+                    audioBitrate = selectedAudioBitrate,
+                    photoFormat = "original",
+                    photoQuality = photoQuality,
+                    photoIndices = if (si.isVideo) emptyList() else listOf(0),
+                    zipPhotos = false,
+                    compatH264 = false,
+                    accurateReencode = false,
+                    gifFps = gifFps,
+                    gifWidth = gifWidth,
+                    rawId = "",
+                    startSec = null,
+                    endSec = null,
+                    summaryLabel = if (si.isVideo) "Story ${idx + 1}/${items.size} · Original MP4" else "Story ${idx + 1}/${items.size} · Original Photo"
+                )
+            )
+        }
+        progressCard.visibility = View.VISIBLE
+        Toast.makeText(this, "Queued ${chosen.size} item(s) in original format!", Toast.LENGTH_SHORT).show()
+        if (!isQueueRunning && activeTask == null && !ytDlpPausedForResume) processNextInQueue()
+        else { renderQueueUi(); updateSummaryAndSize() }
+    }
+
+    private fun rebuildStorySelectorStrip() {
+        val base = currentMedia ?: return
+        val items = base.storyItems
+        storySectionsWrap.removeAllViews()
+        storyStripContainer.removeAllViews()
+        if (items.size <= 1) {
+            storySelectorSection.visibility = View.GONE
+            return
+        }
+        storySelectorSection.visibility = View.VISIBLE
+        val videoEntries = items.mapIndexedNotNull { i, si -> if (si.isVideo) i to si else null }
+        val photoEntries = items.mapIndexedNotNull { i, si -> if (!si.isVideo) i to si else null }
+        val isMixedSnap = base.platform == "snapchat" && videoEntries.isNotEmpty() && photoEntries.isNotEmpty()
+        btnDownloadAllStories.text = "Download All (${items.size})"
+
+        val p = themePalette()
+        val d = resources.displayMetrics.density
+
+        // Clean unified action bar: All | None | Raw Formats
+        val selCount = selectedStoryIndices.count { it in items.indices }
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (6f * d).toInt()
+                bottomMargin = (4f * d).toInt()
+            }
+        }
+        actionBar.addView(TextView(this).apply {
+            text = if (selCount > 0) "$selCount of ${items.size} selected" else "Tap ✓ to multi-select"
+            setTextColor(if (selCount > 0) Color.parseColor(if (p.isDark) "#4ADE80" else "#15803D") else p.textMuted)
+            textSize = 10.5f
+            setTypeface(null, if (selCount > 0) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        actionBar.addView(TextView(this).apply {
+            text = "Select All"
+            setTextColor(p.text)
+            textSize = 11f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding((7f * d).toInt(), (4f * d).toInt(), (7f * d).toInt(), (4f * d).toInt())
+            setOnClickListener {
+                items.indices.forEach { selectedStoryIndices.add(it) }
+                rebuildStorySelectorStrip()
+                updateSummaryAndSize()
+            }
+        })
+        actionBar.addView(TextView(this).apply {
+            text = "None"
+            setTextColor(p.textSoft)
+            textSize = 11f
+            setPadding((6f * d).toInt(), (4f * d).toInt(), (6f * d).toInt(), (4f * d).toInt())
+            setOnClickListener {
+                selectedStoryIndices.clear()
+                rebuildStorySelectorStrip()
+                updateSummaryAndSize()
+            }
+        })
+        val rawBtn = TextView(this).apply {
+            text = if (isStoryRawOpen) "Hide Raw" else "Raw Formats"
+            setTextColor(if (isStoryRawOpen) Color.WHITE else p.text)
+            textSize = 10.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = makeRoundedBg(
+                fill = if (isStoryRawOpen) p.accent else p.inputBg,
+                stroke = if (isStoryRawOpen) p.accent else p.inputBorder,
+                radiusDp = 7f
+            )
+            setPadding((8f * d).toInt(), (4f * d).toInt(), (8f * d).toInt(), (4f * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (4f * d).toInt()
+            }
+            setOnClickListener {
+                isStoryRawOpen = !isStoryRawOpen
+                selectedMode = if (isStoryRawOpen) "raw" else if (currentMedia?.hasPhotos == true) "photo" else "video"
+                if (isStoryRawOpen) rebuildRawList()
+                applyModeVisibility()
+                rebuildStorySelectorStrip()
+                updateSummaryAndSize()
+            }
+        }
+        actionBar.addView(rawBtn)
+        storySectionsWrap.addView(actionBar)
+
+        fun addStripRow(entries: List<Pair<Int, StoryItem>>, topMarginDp: Int = 4) {
+            val hsv = android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = true
+                isScrollbarFadingEnabled = false
+                setPadding(0, 0, 0, (4f * d).toInt())
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (topMarginDp * d).toInt()
+                }
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            entries.forEach { (idx, si) ->
+                row.addView(buildStoryTileCard(idx, si, idx == currentStoryIndex, p, d))
+            }
+            hsv.addView(row)
+            storySectionsWrap.addView(hsv)
+        }
+
+        if (isMixedSnap) {
+            txtStorySelectorLabel.text = "SNAPCHAT STORY (${videoEntries.size} VIDEOS · ${photoEntries.size} PHOTOS)"
+            storySectionsWrap.addView(TextView(this).apply {
+                text = "VIDEOS (${videoEntries.size})"
+                setTextColor(p.textMuted)
+                textSize = 10f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (4f * d).toInt()
+                }
+            })
+            addStripRow(videoEntries, topMarginDp = 4)
+            storySectionsWrap.addView(TextView(this).apply {
+                text = "PHOTOS (${photoEntries.size})"
+                setTextColor(p.textMuted)
+                textSize = 10f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (8f * d).toInt()
+                }
+            })
+            addStripRow(photoEntries, topMarginDp = 4)
+        } else {
+            txtStorySelectorLabel.text = "STORIES (${items.size}) · ORIGINAL FORMAT"
+            addStripRow(items.mapIndexed { i, si -> i to si }, topMarginDp = 4)
+        }
+    }
+
+    private fun downloadAllStories() {
+        val base = currentMedia ?: return
+        val items = base.storyItems
+        if (items.size <= 1) return
+        autoHideProgressJob?.cancel()
+        val stemBase = base.author.removePrefix("@").ifBlank { base.title.substringBefore(" (") }
+        items.forEachIndexed { idx, si ->
+            val singleMedia = buildMediaForStory(base, idx).copy(title = "$stemBase Story ${idx + 1}")
+            val mode = if (si.isVideo) "video" else "photo"
+            val label = if (si.isVideo) "Story ${idx + 1}/${items.size} · MP4" else "Story ${idx + 1}/${items.size} · Photo"
+            val task = DownloadTask(
+                media = singleMedia,
+                mode = mode,
+                videoFormat = "mp4",
+                videoQuality = singleMedia.availableQualities.firstOrNull()?.toString() ?: "best",
+                audioFormat = selectedAudioFormat,
+                audioBitrate = selectedAudioBitrate,
+                photoFormat = "original",
+                photoQuality = photoQuality,
+                photoIndices = if (si.isVideo) emptyList() else listOf(0),
+                zipPhotos = false,
+                compatH264 = false,
+                accurateReencode = false,
+                gifFps = gifFps,
+                gifWidth = gifWidth,
+                rawId = "",
+                startSec = null,
+                endSec = null,
+                summaryLabel = label
+            )
+            downloadQueue.add(task)
+        }
+        progressCard.visibility = View.VISIBLE
+        Toast.makeText(this, "Queued all ${items.size} stories!", Toast.LENGTH_SHORT).show()
+        if (!isQueueRunning && activeTask == null && !ytDlpPausedForResume) {
+            processNextInQueue()
+        } else {
+            renderQueueUi()
+            updateSummaryAndSize()
+        }
+    }
+
     // --- Photo Carousel, Uniform Square Grid & Fullscreen Lightbox ---
 
     private fun shiftPhotoPreview(delta: Int) {
@@ -3372,10 +5064,11 @@ class MainActivity : AppCompatActivity() {
         btnFullscreen.visibility = View.VISIBLE
         badgeDuration.visibility = View.GONE
         val multi = photos.size > 1
-        btnPhotoPrev.visibility = if (multi) View.VISIBLE else View.GONE
-        btnPhotoNext.visibility = if (multi) View.VISIBLE else View.GONE
-        badgePhotoCounter.visibility = if (multi) View.VISIBLE else View.GONE
-        badgePhotoCounter.text = "${idx + 1} / ${photos.size}"
+        val isMultiStory = media.storyItems.size > 1
+        btnPhotoPrev.visibility = if (multi || isMultiStory) View.VISIBLE else View.GONE
+        btnPhotoNext.visibility = if (multi || isMultiStory) View.VISIBLE else View.GONE
+        badgePhotoCounter.visibility = if (multi || isMultiStory) View.VISIBLE else View.GONE
+        badgePhotoCounter.text = if (isMultiStory) "Story ${currentStoryIndex + 1} / ${media.storyItems.size}" else "${idx + 1} / ${photos.size}"
     }
 
     private fun rebuildPhotoGrid() {
@@ -3528,6 +5221,35 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSummaryAndSize() {
         val media = currentMedia
+        if (media != null && media.storyItems.size > 1 && selectedMode != "raw") {
+            val items = media.storyItems
+            val sel = selectedStoryIndices.filter { it in items.indices }.sorted()
+            val busy = activeTask != null || isQueueRunning
+            if (sel.isNotEmpty()) {
+                val sumBytes = sel.sumOf { items[it].filesize }
+                val vidCnt = sel.count { items[it].isVideo }
+                val phoCnt = sel.size - vidCnt
+                val breakdown = buildList {
+                    if (vidCnt > 0) add("$vidCnt ${if (vidCnt == 1) "video" else "videos"}")
+                    if (phoCnt > 0) add("$phoCnt ${if (phoCnt == 1) "photo" else "photos"}")
+                }.joinToString(" + ")
+                txtSummary.text = "Selected: $breakdown · Original format"
+                txtSizeBadge.text = if (sumBytes > 0L) formatBytes(sumBytes) else ""
+                txtSizeBadge.visibility = if (sumBytes > 0L) View.VISIBLE else View.GONE
+                btnDownload.isEnabled = true
+                btnDownload.text = if (busy) "Add ${sel.size} Selected to Queue" else "Download Selected (${sel.size})"
+            } else {
+                val cur = items.getOrNull(currentStoryIndex)
+                val kind = if (cur?.isVideo == true) "Original MP4" else "Original Photo"
+                txtSummary.text = "Story ${currentStoryIndex + 1}/${items.size} · $kind"
+                val sz = cur?.filesize ?: 0L
+                txtSizeBadge.text = if (sz > 0L) formatBytes(sz) else ""
+                txtSizeBadge.visibility = if (sz > 0L) View.VISIBLE else View.GONE
+                btnDownload.isEnabled = true
+                btnDownload.text = if (busy) "Add Story ${currentStoryIndex + 1}/${items.size} to Queue" else "Download Story ${currentStoryIndex + 1}/${items.size}"
+            }
+            return
+        }
         val (s, e) = getActiveTrimRange()
         val isTrimmed = s != null || e != null
         val clipDur = getEffectiveClipDuration()
@@ -3555,7 +5277,7 @@ class MainActivity : AppCompatActivity() {
                     var exact = true
                     var any = false
                     parts.forEach { pid ->
-                        val f = media.formats.firstOrNull { it.formatId == pid }
+                        val f = allRawFormatsForMedia(media).firstOrNull { it.formatId == pid }
                         if (f != null && f.filesize > 0) {
                             any = true
                             sum += f.filesize
@@ -3578,11 +5300,15 @@ class MainActivity : AppCompatActivity() {
                 val count = selectedPhotoIndices.size
                 val fmtLabel = if (selectedPhotoFormat == "original") "Original" else selectedPhotoFormat.uppercase(Locale.US)
                 val zipLabel = if (count > 1 && switchZipPhotos.isChecked) " · ZIP" else ""
-                txtSummary.text = "$fmtLabel · $count ${if (count == 1) "photo" else "photos"}$zipLabel"
+                val isMultiStory = (media?.storyItems?.size ?: 0) > 1
+                val storyTotal = media?.storyItems?.size ?: 0
+                txtSummary.text = if (isMultiStory) "Story ${currentStoryIndex + 1}/$storyTotal · $fmtLabel Photo" else "$fmtLabel · $count ${if (count == 1) "photo" else "photos"}$zipLabel"
                 btnDownload.isEnabled = count > 0
                 val busy = activeTask != null || isQueueRunning
                 btnDownload.text = when {
                     count == 0 -> "Select at least 1 photo"
+                    isMultiStory && busy -> "Add Story ${currentStoryIndex + 1}/$storyTotal to Queue"
+                    isMultiStory -> "Download Story ${currentStoryIndex + 1}/$storyTotal"
                     busy -> "Add $count ${if (count == 1) "Photo" else "Photos"} to Queue"
                     count == 1 -> "Download Photo"
                     switchZipPhotos.isChecked -> "Download $count Photos (.ZIP)"
@@ -3631,34 +5357,51 @@ class MainActivity : AppCompatActivity() {
             }
 
             else -> {
-                val qLabel = when (selectedVideoQuality) { "best" -> "Best"; "2160" -> "4K"; else -> "${selectedVideoQuality}p" }
+                val qLabel = when {
+                    selectedVideoQuality == "best" && media != null && media.availableQualities.isEmpty() && media.formats.size == 1 -> "Original"
+                    selectedVideoQuality == "best" -> "Best"
+                    selectedVideoQuality == "2160" -> "4K"
+                    else -> "${selectedVideoQuality}p"
+                }
+                val sel = if (media != null) resolveSelectedVideo(media, isTrimmed) else null
+                val vc = sel?.videoFmt?.vcodec?.lowercase(Locale.US).orEmpty()
+                val alreadyH264 = isH264Codec(vc)
+                val wantH264 = selectedVideoFormat == "mp4" && switchCompatMp4.isChecked
+                // Clarify H.264 toggle honestly when the stream is already native H.264 (IG/Snapchat)!
+                if (selectedVideoFormat == "mp4") {
+                    switchCompatMp4.text = if (alreadyH264 && media != null && media.formats.none { isKnownNonH264Codec(it.vcodec) }) {
+                        "Universal H.264 / AAC (already H.264)"
+                    } else {
+                        "Universal H.264 / AAC (smooth mobile playback)"
+                    }
+                }
                 val codecTag = when {
                     selectedVideoFormat == "gif" -> " · ${gifFps}fps/${gifWidth}px"
-                    media != null -> {
-                        val sel = resolveSelectedVideo(media, isTrimmed)
-                        val vc = sel.videoFmt?.vcodec?.lowercase(Locale.US).orEmpty()
-                        val wantH264 = selectedVideoFormat == "mp4" && switchCompatMp4.isChecked
-                        val igAutoTranscode = media.platform == "instagram" && selectedVideoFormat == "mp4" &&
-                            isKnownNonH264Codec(vc) && (media.durationSec in 1L..120L)
+                    media != null && sel != null -> {
                         val clipDurNow = getEffectiveClipDuration()
                         val autoExact = isTrimmed && shouldAutoReencodeTrim(media, clipDurNow, sel.videoFmt, selectedVideoFormat)
                         val willTranscode = isKnownNonH264Codec(vc) &&
-                            (autoExact || (!isTrimmed && (wantH264 || igAutoTranscode)))
+                            (autoExact || (!isTrimmed && wantH264))
                         when {
                             willTranscode -> " · H.264*"
                             vc.startsWith("vp9") || vc.startsWith("vp09") -> " · VP9"
                             vc.startsWith("av01") || vc.startsWith("av1") -> " · AV1"
                             vc.startsWith("hevc") || vc.startsWith("hev1") || vc.startsWith("hvc1") -> " · HEVC"
-                            isH264Codec(vc) || wantH264 -> " · H.264"
+                            alreadyH264 || wantH264 -> " · H.264"
                             else -> ""
                         }
                     }
                     selectedVideoFormat == "mp4" && switchCompatMp4.isChecked -> " · H.264"
                     else -> ""
                 }
-                txtSummary.text = "${selectedVideoFormat.uppercase(Locale.US)} · $qLabel$codecTag · $trimText"
+                val isMultiStory = (media?.storyItems?.size ?: 0) > 1
+                val storyTotal = media?.storyItems?.size ?: 0
+                txtSummary.text = if (isMultiStory) "Story ${currentStoryIndex + 1}/$storyTotal · ${selectedVideoFormat.uppercase(Locale.US)} · $qLabel$codecTag · $trimText"
+                    else "${selectedVideoFormat.uppercase(Locale.US)} · $qLabel$codecTag · $trimText"
                 btnDownload.isEnabled = media != null
                 btnDownload.text = when {
+                    isMultiStory && (activeTask != null || isQueueRunning) -> "Add Story ${currentStoryIndex + 1}/$storyTotal to Queue"
+                    isMultiStory -> "Download Story ${currentStoryIndex + 1}/$storyTotal"
                     activeTask != null || isQueueRunning -> "Add Video to Queue"
                     selectedVideoFormat == "gif" -> "Create & Download GIF"
                     else -> "Download Video"
@@ -3729,8 +5472,9 @@ class MainActivity : AppCompatActivity() {
         clipDurOverride: Long? = null
     ): ResolvedSelection {
         val targetH = videoQuality.toIntOrNull()
-        // Prefer native H.264 on Instagram (Galaxy A12s / Exynos 850 only hardware-decodes H.264/HEVC, NOT VP9/AV1!)
-        val preferH264 = videoFormat == "mp4" && (compatH264 || media.platform == "instagram")
+        // Strictly respect the user's Universal H.264 / AAC toggle across ALL platforms (YT, IG, FB, X, Snapchat, TikTok).
+        // When OFF, compact native AV1/VP9 streams are kept instead of forcing H.264!
+        val preferH264 = videoFormat == "mp4" && compatH264
         val hf = if (targetH == null) "" else "[height<=${(targetH * 1.8).toInt()}]"
 
         // Match short side for portrait videos (720x1280 Reel/Short == 720p!) and height for landscape
@@ -3829,19 +5573,17 @@ class MainActivity : AppCompatActivity() {
         val dur = media.durationSec
         val clipDur = clipDurOverride ?: getEffectiveClipDuration()
         val autoExact = isTrimmed && shouldAutoReencodeTrim(media, clipDur, videoFmt, videoFormat)
-        val igAutoTranscode = media.platform == "instagram" && videoFormat == "mp4" &&
-            videoFmt != null && isKnownNonH264Codec(videoFmt.vcodec) && (dur in 1L..120L)
         val cappedH264Bytes = { dSec: Long -> (((2600.0 + 128.0) * 1000.0) / 8.0) * dSec }
         if (totalBytes > 0L && isTrimmed && dur > 0L && clipDur > 0L) {
             val baseClipBytes = (totalBytes.toDouble() * clipDur.toDouble()) / dur.toDouble()
             // Auto Cut: frame-accurate only for short <=45s H.264 clips; instant -c copy for long/4K/AV1/VP9!
-            totalBytes = if ((autoExact || igAutoTranscode) && videoFmt != null) {
+            totalBytes = if (autoExact && videoFmt != null) {
                 minOf(baseClipBytes * 1.12, cappedH264Bytes(clipDur)).roundToLong()
             } else {
                 baseClipBytes.roundToLong()
             }
             isExact = false
-        } else if (totalBytes > 0L && !isTrimmed && videoFmt != null && (preferH264 || igAutoTranscode) && isKnownNonH264Codec(videoFmt.vcodec) && dur > 0L) {
+        } else if (totalBytes > 0L && !isTrimmed && videoFmt != null && preferH264 && isKnownNonH264Codec(videoFmt.vcodec) && dur > 0L) {
             totalBytes = minOf(totalBytes * 1.12, cappedH264Bytes(dur)).roundToLong()
             isExact = false
         }
@@ -3961,9 +5703,11 @@ class MainActivity : AppCompatActivity() {
         txtProgressStats.text = bytesStr
         txtProgressEta.text = if (dp.etaSec > 0) "ETA ${dp.etaSec}s" else ""
         val notifSpeed = if (dp.speedBps > 0) " · ${formatBytes(dp.speedBps)}/s" else ""
+        val notifEta = if (dp.etaSec > 0) " · ETA ${dp.etaSec}s" else ""
+        val notifBytes = if (bytesStr.isNotBlank()) " · $bytesStr" else ""
         updateDownloadNotif(
             title = activeTask?.media?.title ?: lastNotifTitle,
-            statusText = "$labelPrefix${if (dp.percent >= 0) " ${dp.percent}%" else ""}$notifSpeed",
+            statusText = "$labelPrefix${if (dp.percent >= 0) " ${dp.percent}%" else ""}$notifBytes$notifSpeed$notifEta",
             percent = dp.percent,
             indeterminate = dp.percent < 0
         )
@@ -3971,6 +5715,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startDownload() {
         val media = currentMedia ?: return
+        if (media.storyItems.size > 1 && selectedMode != "raw" && selectedStoryIndices.isNotEmpty()) {
+            downloadSelectedStories()
+            return
+        }
         val (startSec, endSec) = getActiveTrimRange()
         if (selectedMode != "photo" && startSec != null && endSec != null && endSec <= startSec) {
             showError("End time must be greater than start time.")
@@ -3981,6 +5729,13 @@ class MainActivity : AppCompatActivity() {
             showError("Select a Format ID first.")
             return
         }
+        if (selectedMode == "raw" && media.storyItems.size > 1 && rawId.startsWith("story-")) {
+            val sIdx = rawId.removePrefix("story-").toIntOrNull()?.minus(1)
+            if (sIdx != null && sIdx in media.storyItems.indices) {
+                downloadSelectedStories(listOf(sIdx))
+                return
+            }
+        }
         if (selectedMode == "photo" && selectedPhotoIndices.isEmpty()) {
             showError("Select at least one photo to download.")
             return
@@ -3989,8 +5744,12 @@ class MainActivity : AppCompatActivity() {
         autoHideProgressJob?.cancel()
 
         val summaryLbl = txtSummary.text.toString()
+        val taskMedia = if (media.storyItems.size > 1) {
+            val baseStem = media.author.removePrefix("@").ifBlank { media.title.substringBefore(" (") }
+            media.copy(title = "$baseStem Story ${currentStoryIndex + 1}")
+        } else media
         val task = DownloadTask(
-            media = media,
+            media = taskMedia,
             mode = selectedMode,
             videoFormat = selectedVideoFormat,
             videoQuality = selectedVideoQuality,
@@ -4238,7 +5997,7 @@ class MainActivity : AppCompatActivity() {
                 txtProgressStats.text = "100% Complete"
                 txtProgressEta.text = ""
                 txtProgressDetail.text = resultText
-                finishDownloadNotif(task.media.title, resultText, isSuccess = true)
+                finishDownloadNotif(task.media.title, resultText, isSuccess = true, savedFilesForNotif = savedFiles)
                 Toast.makeText(this@MainActivity, "Saved: $resultText", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 val isStillMine = (activeTask?.id == task.id)
@@ -4406,9 +6165,10 @@ class MainActivity : AppCompatActivity() {
         activeJob = lifecycleScope.launch {
             try {
                 val finalSavedName = withContext(Dispatchers.IO) {
+                    // Route YouTube directly to yt-dlp (visionos) so googlevideo.com HTTP 403 never stalls or restarts progress at 8–10%.
+                    // Non-YouTube platforms keep FastDownloader (4x Range) untouched!
                     val allowDirectYt = media.platform != "youtube"
-                    val needH264 = task.mode == "video" && task.videoFormat == "mp4" &&
-                        (task.compatH264 || (media.platform == "instagram" && media.durationSec in 1L..120L))
+                    val needH264 = task.mode == "video" && task.videoFormat == "mp4" && task.compatH264
                     val fastFmt = if (!isResume && allowDirectYt) findDirectFastCandidate(task, isTrimmed) else null
                     if (fastFmt != null) {
                         val dest = File(outDir, "$finalStem.${fastFmt.ext.ifBlank { "mp4" }}")
@@ -4505,40 +6265,82 @@ class MainActivity : AppCompatActivity() {
                             }
                             var vOk = false
                             var aOk = false
-                            val aThread = Thread {
-                                aOk = FastDownloader.downloadDirect(
-                                    url = af.url,
-                                    destFile = tmpA,
-                                    headers = af.httpHeaders,
-                                    knownTotalBytes = af.filesize,
+                            val runPair: (FormatInfo, FormatInfo) -> Pair<Boolean, Boolean> = { vFmt, aFmt ->
+                                vDone.set(0L)
+                                aDone.set(0L)
+                                var okA = false
+                                val aThread = Thread {
+                                    okA = FastDownloader.downloadDirect(
+                                        url = aFmt.url,
+                                        destFile = tmpA,
+                                        headers = aFmt.httpHeaders,
+                                        knownTotalBytes = aFmt.filesize,
+                                        isCancelled = { cancelFlag },
+                                        isPaused = { pauseFlag },
+                                        onProgress = { dp ->
+                                            aDone.set(dp.bytesDone)
+                                            val combined = vDone.get() + aDone.get()
+                                            val elapsed = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.15)
+                                            val spd = (combined / elapsed).toLong()
+                                            val pct = ((combined * 100L) / totalExpected).toInt().coerceIn(0, 99)
+                                            val eta = if (totalExpected > combined && spd > 0L) (totalExpected - combined) / spd else 0L
+                                            runOnUiThread {
+                                                if (!cancelFlag && !pauseFlag) {
+                                                    showDownloadProgress(DownloadProgress(pct, combined, totalExpected, spd, eta), "Downloading…")
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                aThread.start()
+                                val okV = FastDownloader.downloadDirect(
+                                    url = vFmt.url,
+                                    destFile = tmpV,
+                                    headers = vFmt.httpHeaders,
+                                    knownTotalBytes = vFmt.filesize,
                                     isCancelled = { cancelFlag },
                                     isPaused = { pauseFlag },
-                                    onProgress = { dp -> aDone.set(dp.bytesDone) }
-                                )
-                            }
-                            aThread.start()
-                            vOk = FastDownloader.downloadDirect(
-                                url = vf.url,
-                                destFile = tmpV,
-                                headers = vf.httpHeaders,
-                                knownTotalBytes = vf.filesize,
-                                isCancelled = { cancelFlag },
-                                isPaused = { pauseFlag },
-                                onProgress = { dp ->
-                                    vDone.set(dp.bytesDone)
-                                    val combined = vDone.get() + aDone.get()
-                                    val elapsed = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.15)
-                                    val spd = (combined / elapsed).toLong()
-                                    val pct = ((combined * 100L) / totalExpected).toInt().coerceIn(0, 99)
-                                    val eta = if (totalExpected > combined && spd > 0L) (totalExpected - combined) / spd else 0L
-                                    runOnUiThread {
-                                        if (!cancelFlag && !pauseFlag) {
-                                            showDownloadProgress(DownloadProgress(pct, combined, totalExpected, spd, eta), "Downloading…")
+                                    onProgress = { dp ->
+                                        vDone.set(dp.bytesDone)
+                                        val combined = vDone.get() + aDone.get()
+                                        val elapsed = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.15)
+                                        val spd = (combined / elapsed).toLong()
+                                        val pct = ((combined * 100L) / totalExpected).toInt().coerceIn(0, 99)
+                                        val eta = if (totalExpected > combined && spd > 0L) (totalExpected - combined) / spd else 0L
+                                        runOnUiThread {
+                                            if (!cancelFlag && !pauseFlag) {
+                                                showDownloadProgress(DownloadProgress(pct, combined, totalExpected, spd, eta), "Downloading…")
+                                            }
                                         }
                                     }
-                                }
-                            )
-                            aThread.join()
+                                )
+                                aThread.join()
+                                okV to okA
+                            }
+                            val firstTry = runPair(vf, af)
+                            vOk = firstTry.first
+                            aOk = firstTry.second
+                            // On YouTube, if the cached stream URL expired or returned 403, refresh once and retry!
+                            if ((!vOk || !aOk) && !cancelFlag && media.platform == "youtube") {
+                                try {
+                                    ClipFetchApp.appendLog("DL", "Refreshing YouTube stream URLs after partial failure…")
+                                    val freshMedia = MediaExtractors.extract(media.targetUrl, forceRefresh = true)
+                                    val freshSel = resolveSelectedVideo(
+                                        media = freshMedia,
+                                        isTrimmed = false,
+                                        videoFormat = task.videoFormat,
+                                        videoQuality = task.videoQuality,
+                                        compatH264 = task.compatH264,
+                                        accurateReencode = task.accurateReencode,
+                                        clipDurOverride = clipDur
+                                    )
+                                    if (freshSel.videoFmt != null && freshSel.audioFmt != null) {
+                                        val secondTry = runPair(freshSel.videoFmt, freshSel.audioFmt)
+                                        vOk = secondTry.first
+                                        aOk = secondTry.second
+                                    }
+                                } catch (_: Exception) {}
+                            }
                             if (cancelFlag) {
                                 tmpV.delete(); tmpA.delete()
                                 throw InterruptedException("Cancelled")
@@ -4639,7 +6441,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     // FULL ENGINE PATH: yt-dlp + FFmpeg (with QuickJS bypass + Universal H.264/AAC across ALL platforms!)
-                    fun buildDownloadRequest(): YoutubeDLRequest = YoutubeDLRequest(media.targetUrl).apply {
+                    fun buildDownloadRequest(ytClientOverride: String? = null): YoutubeDLRequest = YoutubeDLRequest(media.targetUrl).apply {
                         if (isResume) {
                             // CRITICAL: --continue + --no-overwrites keeps existing .part bytes and resumes accurately!
                             addOption("--continue")
@@ -4660,9 +6462,17 @@ class MainActivity : AppCompatActivity() {
                         addOption("--concurrent-fragments", "6")
                         addOption("--buffer-size", "16M")
                         addOption("--http-chunk-size", "10M")
+                        if (CookieStore.hasCookiesFile(this@MainActivity)) {
+                            addOption("--cookies", CookieStore.getFile(this@MainActivity).absolutePath)
+                        }
                         if (media.platform == "youtube") {
-                            addOption("--no-js-runtimes")
-                            addOption("--extractor-args", "youtube:skip=hls,dash,translated_subs")
+                            // Restored previous working v3.6.5 YouTube configuration (no SABR-only player_client override!)
+                            if (ytClientOverride != null) {
+                                addOption("--extractor-args", "youtube:player_client=$ytClientOverride")
+                            } else {
+                                addOption("--no-js-runtimes")
+                                addOption("--extractor-args", "youtube:skip=hls,dash,translated_subs")
+                            }
                         }
                         addOption("-o", outTemplate)
 
@@ -4736,13 +6546,7 @@ class MainActivity : AppCompatActivity() {
                     val ffSpeedRegex = Regex("""speed=\s*([\d.]+x)""")
                     val ffSizeRegex = Regex("""size=\s*(\d+[kMG]?i?B)""")
                     var lastLogError = ""
-                    ClipFetchApp.executeYtDlpFast(
-                        requestBuilder = { buildDownloadRequest() },
-                        processId = pid,
-                        // Never trigger slow ~85s QuickJS fallback mid-download on large YT files or trimmed clips!
-                        allowQuickJsFallback = false,
-                        isCancelled = { cancelFlag }
-                    ) { progress, eta, line ->
+                    val ytProgressHandler: (Float, Long, String) -> Unit = { progress, eta, line ->
                         android.util.Log.i("ClipFetchYT", line.take(240))
                         if (!line.startsWith("[download]   ") || line.contains("100%") || line.contains("Resuming")) {
                             ClipFetchApp.appendLog("yt-dlp", line)
@@ -4793,9 +6597,11 @@ class MainActivity : AppCompatActivity() {
                                 txtProgressStage.text = if (isTrimmed) "Trimming… $displayPct%"
                                 else "Downloading… $displayPct%"
                                 val spdTxt = speedRegex.find(line)?.groupValues?.get(1).orEmpty()
+                                val totTxt = ofRegex.find(line)?.groupValues?.get(1).orEmpty()
+                                val etaTxt = if (eta > 0) " · ETA ${eta}s" else ""
                                 updateDownloadNotif(
                                     media.title,
-                                    "${if (isTrimmed) "Trimming…" else "Downloading…"} $displayPct%${if (spdTxt.isNotBlank()) " · $spdTxt" else ""}",
+                                    "${if (isTrimmed) "Trimming…" else "Downloading…"} $displayPct%${if (totTxt.isNotBlank()) " · $totTxt" else ""}${if (spdTxt.isNotBlank()) " · $spdTxt" else ""}$etaTxt",
                                     displayPct,
                                     indeterminate = false
                                 )
@@ -4813,6 +6619,30 @@ class MainActivity : AppCompatActivity() {
                             if (tot.isNotBlank()) txtProgressStats.text = "Total $tot"
                             txtProgressEta.text = if (eta > 0) "ETA ${eta}s" else ""
                             if (!low.startsWith("warning:")) txtProgressDetail.text = line.take(110)
+                        }
+                    }
+                    try {
+                        ClipFetchApp.executeYtDlpFast(
+                            requestBuilder = { buildDownloadRequest() },
+                            processId = pid,
+                            allowQuickJsFallback = false,
+                            isCancelled = { cancelFlag },
+                            onProgress = ytProgressHandler
+                        )
+                    } catch (e: Exception) {
+                        val msg = e.message.orEmpty()
+                        if (!cancelFlag && media.platform == "youtube" && ("403" in msg || "forbidden" in msg.lowercase(Locale.US) || "po token" in msg.lowercase(Locale.US))) {
+                            ClipFetchApp.appendLog("yt-dlp", "HTTP 403 on primary YT clients — retrying with mweb,tv,web_embedded…")
+                            runOnUiThread { txtProgressStage.text = "Retrying stream…" }
+                            ClipFetchApp.executeYtDlpFast(
+                                requestBuilder = { buildDownloadRequest("mweb,tv,web_embedded;skip=translated_subs") },
+                                processId = pid,
+                                allowQuickJsFallback = true,
+                                isCancelled = { cancelFlag },
+                                onProgress = ytProgressHandler
+                            )
+                        } else {
+                            throw e
                         }
                     }
 
@@ -4847,13 +6677,25 @@ class MainActivity : AppCompatActivity() {
                 txtProgressStats.text = "100% Complete"
                 txtProgressEta.text = ""
                 txtProgressDetail.text = finalSavedName
-                finishDownloadNotif(media.title, finalSavedName, isSuccess = true)
+                val savedFileObj = File(outDir, finalSavedName)
+                finishDownloadNotif(media.title, finalSavedName, isSuccess = true, savedFilesForNotif = listOf(savedFileObj))
                 Toast.makeText(this@MainActivity, "Saved: $finalSavedName", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 val isStillMine = (activeTask?.id == task.id)
                 if (isStillMine && !cancelFlag && !ytDlpPausedForResume && activeProcessId != null) {
+                    val rawMsg = e.message.orEmpty()
+                    // Prefer the real ERROR: line instead of harmless leading WARNING: lines!
+                    val cleanErr = rawMsg.lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+                        ?: rawMsg.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() && !it.startsWith("WARNING:", ignoreCase = true) }
+                            .lastOrNull()
+                        ?: rawMsg.ifBlank { "Unknown error" }
+                    ClipFetchApp.appendLog("DL_ERR", rawMsg.take(260))
                     task.status = QueueStatus.FAILED
-                    task.detail = e.message ?: "Unknown error"
+                    task.detail = cleanErr
                     dlProgressBar.isIndeterminate = false
                     dlProgressBar.progress = 0
                     txtProgressStage.text = "Download failed"
@@ -4887,18 +6729,568 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var isUpdatingYtDlp: Boolean = false
+
     private fun updateYtDlp() {
-        Toast.makeText(this, "Updating yt-dlp…", Toast.LENGTH_SHORT).show()
+        if (isUpdatingYtDlp) {
+            Toast.makeText(this, "yt-dlp update already running…", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isUpdatingYtDlp = true
+        btnUpdate.isEnabled = false
+        btnUpdate.alpha = 0.5f
+        btnUpdate.text = "…"
+        Toast.makeText(this, "Checking yt-dlp updates…", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             try {
+                val curVer = withContext(Dispatchers.IO) {
+                    try { YoutubeDL.getInstance().version(this@MainActivity).orEmpty() } catch (_: Exception) { "" }
+                }
                 val status = withContext(Dispatchers.IO) {
                     YoutubeDL.getInstance().updateYoutubeDL(this@MainActivity, YoutubeDL.UpdateChannel._STABLE)
                 }
-                Toast.makeText(this@MainActivity, "yt-dlp: $status", Toast.LENGTH_LONG).show()
+                val newVer = withContext(Dispatchers.IO) {
+                    try { YoutubeDL.getInstance().version(this@MainActivity).orEmpty() } catch (_: Exception) { curVer }
+                }
+                val msg = when (status) {
+                    YoutubeDL.UpdateStatus.DONE -> "yt-dlp updated to ${newVer.ifBlank { "latest" }} ✓"
+                    YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp is already up to date (${newVer.ifBlank { "latest" }})"
+                    else -> "yt-dlp status: $status (${newVer.ifBlank { curVer }})"
+                }
+                ClipFetchApp.appendLog("Update", msg)
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Update failed: ${e.message}", Toast.LENGTH_LONG).show()
+                val curVer = withContext(Dispatchers.IO) {
+                    try { YoutubeDL.getInstance().version(this@MainActivity).orEmpty() } catch (_: Exception) { "" }
+                }
+                val errText = e.message?.take(140).orEmpty().ifBlank { e.javaClass.simpleName }
+                val friendly = if ("403" in errText || "rate limit" in errText.lowercase(Locale.US)) {
+                    "GitHub rate limit reached. Your current yt-dlp ${curVer.ifBlank { "version" }} still works — retry later."
+                } else {
+                    "Update failed (using yt-dlp ${curVer.ifBlank { "current" }}): $errText"
+                }
+                ClipFetchApp.appendLog("Update", "ERR: $errText")
+                Toast.makeText(this@MainActivity, friendly, Toast.LENGTH_LONG).show()
+            } finally {
+                isUpdatingYtDlp = false
+                btnUpdate.isEnabled = true
+                btnUpdate.alpha = 1f
+                btnUpdate.text = "Update"
             }
         }
+    }
+
+    // --- Live VPN Status Badge & Full VPN / Network Control Center ---
+
+    private fun isSystemVpnActive(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                if (caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) return true
+                @Suppress("DEPRECATION")
+                cm.allNetworks.any { n ->
+                    cm.getNetworkCapabilities(n)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
+                }
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun registerVpnWatcher() {
+        if (vpnCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val req = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    runOnUiThread { updateVpnTopBadge() }
+                }
+                override fun onLost(network: android.net.Network) {
+                    runOnUiThread { updateVpnTopBadge() }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            vpnCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterVpnWatcher() {
+        val cb = vpnCallback ?: return
+        vpnCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateVpnTopBadge() {
+        val p = themePalette()
+        val vpnOn = isSystemVpnActive()
+        val proxyOn = getPrefs().getString("snapchat_proxy", "").orEmpty().isNotBlank()
+        when {
+            vpnOn -> {
+                btnVpnTop.text = "● VPN"
+                btnVpnTop.background = makeRoundedBg(
+                    Color.parseColor(if (p.isDark) "#2622C55E" else "#1A16A34A"),
+                    Color.parseColor(if (p.isDark) "#6622C55E" else "#5916A34A"),
+                    9f
+                )
+                btnVpnTop.setTextColor(Color.parseColor(if (p.isDark) "#4ADE80" else "#15803D"))
+            }
+            proxyOn -> {
+                btnVpnTop.text = "● PRX"
+                btnVpnTop.background = makeRoundedBg(
+                    Color.parseColor("#26F59E0B"),
+                    Color.parseColor("#66F59E0B"),
+                    9f
+                )
+                btnVpnTop.setTextColor(Color.parseColor(if (p.isDark) "#FBBF24" else "#B45309"))
+            }
+            else -> {
+                btnVpnTop.text = "VPN"
+                btnVpnTop.background = makeRoundedBg(p.inputBg, p.inputBorder, 9f)
+                btnVpnTop.setTextColor(p.textSoft)
+            }
+        }
+    }
+
+    private fun countryFlagEmoji(code: String): String {
+        val cc = code.trim().uppercase(Locale.US)
+        if (cc.length != 2 || cc.any { it !in 'A'..'Z' }) return "🌐"
+        val first = Character.toChars(0x1F1E6 + (cc[0] - 'A'))
+        val second = Character.toChars(0x1F1E6 + (cc[1] - 'A'))
+        return String(first) + String(second)
+    }
+
+    private fun loadProxyProfiles(): MutableList<Pair<String, String>> {
+        val raw = getPrefs().getString("vpn_proxy_profiles", "").orEmpty()
+        val list = mutableListOf<Pair<String, String>>()
+        if (raw.isNotBlank()) {
+            try {
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val label = o.optString("label").trim()
+                    val url = o.optString("url").trim()
+                    if (label.isNotBlank() && url.isNotBlank()) list.add(label to url)
+                }
+            } catch (_: Exception) {}
+        }
+        return list
+    }
+
+    private fun saveProxyProfiles(list: List<Pair<String, String>>) {
+        val arr = org.json.JSONArray()
+        list.forEach { (label, url) ->
+            arr.put(org.json.JSONObject().put("label", label).put("url", url))
+        }
+        getPrefs().edit().putString("vpn_proxy_profiles", arr.toString()).apply()
+    }
+
+    private fun showVpnControlDialog() {
+        val dlg = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        dlg.setContentView(R.layout.dialog_vpn)
+        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dlg.window?.setWindowAnimations(R.style.ClipFetchDialogAnim)
+
+        val p = themePalette()
+        val root = dlg.findViewById<ViewGroup>(R.id.vpnDialogRoot)
+        applyEdgeToEdgeInsets(root)
+        root.setBackgroundColor(p.bg)
+        root.getChildAt(0).setBackgroundColor(p.surface)
+        recolorDialogRecursive(root, p)
+        dlg.window?.let { w ->
+            w.statusBarColor = p.surface
+            w.navigationBarColor = p.bg
+            androidx.core.view.WindowInsetsControllerCompat(w, w.decorView).apply {
+                isAppearanceLightStatusBars = !p.isDark
+                isAppearanceLightNavigationBars = !p.isDark
+            }
+        }
+
+        val btnClose = dlg.findViewById<ImageButton>(R.id.btnCloseVpn)
+        val badgeStatus = dlg.findViewById<TextView>(R.id.vpnStatusBadge)
+        val txtCountry = dlg.findViewById<TextView>(R.id.vpnCountryText)
+        val txtIp = dlg.findViewById<TextView>(R.id.vpnIpDetails)
+        val txtSnap = dlg.findViewById<TextView>(R.id.vpnSnapStatus)
+        val btnRefreshIp = dlg.findViewById<MaterialButton>(R.id.btnVpnRefreshIp)
+        val btnTestSnap = dlg.findViewById<MaterialButton>(R.id.btnVpnTestSnap)
+        val siteStatusList = dlg.findViewById<LinearLayout>(R.id.vpnSiteStatusList)
+        val appsList = dlg.findViewById<LinearLayout>(R.id.vpnAppsList)
+        val btnAndroidVpn = dlg.findViewById<MaterialButton>(R.id.btnVpnAndroidSettings)
+        val proxyList = dlg.findViewById<LinearLayout>(R.id.vpnProxyList)
+        val inputLabel = dlg.findViewById<EditText>(R.id.vpnInputLabel)
+        val inputUrl = dlg.findViewById<EditText>(R.id.vpnInputUrl)
+        val btnAddProxy = dlg.findViewById<MaterialButton>(R.id.btnVpnAddProxy)
+
+        fun renderStatusBadge() {
+            val vpnOn = isSystemVpnActive()
+            val proxyOn = getPrefs().getString("snapchat_proxy", "").orEmpty().isNotBlank()
+            when {
+                vpnOn -> {
+                    badgeStatus.text = "● VPN CONNECTED"
+                    badgeStatus.background = makeRoundedBg(Color.parseColor("#2622C55E"), Color.parseColor("#6622C55E"), 8f)
+                    badgeStatus.setTextColor(Color.parseColor(if (p.isDark) "#4ADE80" else "#15803D"))
+                }
+                proxyOn -> {
+                    badgeStatus.text = "● PROXY ACTIVE"
+                    badgeStatus.background = makeRoundedBg(Color.parseColor("#26F59E0B"), Color.parseColor("#66F59E0B"), 8f)
+                    badgeStatus.setTextColor(Color.parseColor(if (p.isDark) "#FBBF24" else "#B45309"))
+                }
+                else -> {
+                    badgeStatus.text = "DIRECT"
+                    badgeStatus.background = makeRoundedBg(p.inputBg, p.inputBorder, 8f)
+                    badgeStatus.setTextColor(p.textSoft)
+                }
+            }
+            updateVpnTopBadge()
+        }
+
+        fun fetchExitIp() {
+            txtCountry.text = "Checking IP & country…"
+            txtIp.text = "Contacting ipwho.is…"
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    try {
+                        val activeProxy = getPrefs().getString("snapchat_proxy", "").orEmpty().trim()
+                        val conn = if (activeProxy.isNotBlank()) {
+                            val uri = java.net.URI(if ("://" in activeProxy) activeProxy else "http://$activeProxy")
+                            val type = if (uri.scheme?.startsWith("socks", true) == true) java.net.Proxy.Type.SOCKS else java.net.Proxy.Type.HTTP
+                            val port = if (uri.port > 0) uri.port else 8080
+                            URL("https://ipwho.is/").openConnection(java.net.Proxy(type, java.net.InetSocketAddress(uri.host, port))) as HttpURLConnection
+                        } else {
+                            URL("https://ipwho.is/").openConnection() as HttpURLConnection
+                        }
+                        conn.connectTimeout = 7000
+                        conn.readTimeout = 7000
+                        conn.setRequestProperty("User-Agent", MediaExtractors.MOBILE_UA)
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        conn.disconnect()
+                        org.json.JSONObject(body)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (res != null && res.optBoolean("success", false)) {
+                    val cc = res.optString("country_code")
+                    val country = res.optString("country")
+                    val city = res.optString("city")
+                    val ip = res.optString("ip")
+                    val isp = res.optJSONObject("connection")?.optString("isp").orEmpty()
+                    txtCountry.text = "${countryFlagEmoji(cc)}  $country"
+                    txtIp.text = "IP: $ip" + (if (city.isNotBlank()) " · $city" else "") + (if (isp.isNotBlank()) "\nISP: $isp" else "")
+                } else {
+                    txtCountry.text = "Could not detect IP"
+                    txtIp.text = "Check your internet or proxy configuration and retry."
+                }
+            }
+        }
+
+        fun testAllSites() {
+            val sites = listOf(
+                "YouTube" to "https://www.youtube.com/",
+                "Instagram" to "https://www.instagram.com/",
+                "Facebook" to "https://www.facebook.com/",
+                "X / Twitter" to "https://x.com/",
+                "Spotify" to "https://open.spotify.com/",
+                "Snapchat" to "https://www.snapchat.com/",
+                "TikTok" to "https://www.tiktok.com/"
+            )
+            txtSnap.text = "Testing all 7 sites…"
+            txtSnap.setTextColor(p.textSoft)
+            btnTestSnap.isEnabled = false
+            btnTestSnap.text = "Testing…"
+            siteStatusList.visibility = View.VISIBLE
+            siteStatusList.removeAllViews()
+            val dd = resources.displayMetrics.density
+            lifecycleScope.launch {
+                val activeProxy = getPrefs().getString("snapchat_proxy", "").orEmpty().trim()
+                val results = withContext(Dispatchers.IO) {
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(7)
+                    try {
+                        val futs = sites.map { (name, target) ->
+                            pool.submit(java.util.concurrent.Callable {
+                                val tStart = System.currentTimeMillis()
+                                try {
+                                    val conn = if ((name == "Snapchat" || name == "TikTok") && activeProxy.isNotBlank()) {
+                                        val uri = java.net.URI(if ("://" in activeProxy) activeProxy else "http://$activeProxy")
+                                        val type = if (uri.scheme?.startsWith("socks", true) == true) java.net.Proxy.Type.SOCKS else java.net.Proxy.Type.HTTP
+                                        val port = if (uri.port > 0) uri.port else 8080
+                                        URL(target).openConnection(java.net.Proxy(type, java.net.InetSocketAddress(uri.host, port))) as HttpURLConnection
+                                    } else {
+                                        URL(target).openConnection() as HttpURLConnection
+                                    }
+                                    conn.requestMethod = "GET"
+                                    conn.instanceFollowRedirects = true
+                                    conn.connectTimeout = 6000
+                                    conn.readTimeout = 6000
+                                    conn.setRequestProperty("User-Agent", MediaExtractors.MOBILE_UA)
+                                    // Include standard browser navigation headers so Facebook/X don't return false HTTP 400!
+                                    conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                                    conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                                    conn.setRequestProperty("Sec-Fetch-Mode", "navigate")
+                                    conn.setRequestProperty("Sec-Fetch-Site", "none")
+                                    val rc = conn.responseCode
+                                    conn.disconnect()
+                                    Triple(name, rc, System.currentTimeMillis() - tStart)
+                                } catch (_: Exception) {
+                                    Triple(name, -1, System.currentTimeMillis() - tStart)
+                                }
+                            })
+                        }
+                        futs.map { it.get() }
+                    } finally {
+                        pool.shutdownNow()
+                    }
+                }
+                siteStatusList.removeAllViews()
+                var okCount = 0
+                results.forEach { (name, code, ms) ->
+                    val isOk = code in 200..399
+                    val isBlocked = code == 400 || code == 403 || code == 429
+                    if (isOk) okCount++
+                    val row = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = makeRoundedBg(p.inputBg, p.inputBorder, 8f)
+                        setPadding((10f * dd).toInt(), (6f * dd).toInt(), (10f * dd).toInt(), (6f * dd).toInt())
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = (5f * dd).toInt()
+                        }
+                    }
+                    row.addView(TextView(this@MainActivity).apply {
+                        text = name
+                        setTextColor(p.text)
+                        textSize = 12f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    row.addView(TextView(this@MainActivity).apply {
+                        text = when {
+                            isOk -> "✓ HTTP $code · ${ms}ms"
+                            isBlocked -> "⚠ Blocked ($code)"
+                            code > 0 -> "HTTP $code · ${ms}ms"
+                            else -> "✕ Unreachable"
+                        }
+                        setTextColor(
+                            when {
+                                isOk -> Color.parseColor(if (p.isDark) "#4ADE80" else "#15803D")
+                                isBlocked -> Color.parseColor("#F59E0B")
+                                else -> p.accent
+                            }
+                        )
+                        textSize = 11f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                    })
+                    siteStatusList.addView(row)
+                }
+                txtSnap.text = "All-sites check: $okCount / ${results.size} reachable"
+                txtSnap.setTextColor(if (okCount == results.size) Color.parseColor(if (p.isDark) "#4ADE80" else "#15803D") else p.textSoft)
+                btnTestSnap.isEnabled = true
+                btnTestSnap.text = "Test All Sites"
+            }
+        }
+
+        val d = resources.displayMetrics.density
+
+        // Auto-detect installed VPN apps for 1-tap country switching
+        val knownVpns = listOf(
+            "com.nordvpn.android" to "NordVPN",
+            "ch.protonvpn.android" to "ProtonVPN",
+            "com.cloudflare.onedotonedotonedotone" to "Cloudflare WARP (1.1.1.1)",
+            "net.mullvad.mullvadvpn" to "Mullvad VPN",
+            "com.windscribe.vpn" to "Windscribe",
+            "com.wireguard.android" to "WireGuard",
+            "de.blinkt.openvpn" to "OpenVPN",
+            "com.surfshark.vpnclient.android" to "Surfshark",
+            "com.expressvpn.vpn" to "ExpressVPN",
+            "com.psiphon3.subscription" to "Psiphon Pro",
+            "com.giamping.azvpn" to "AZ VPN"
+        )
+        val pm = packageManager
+        appsList.removeAllViews()
+        var foundVpnCount = 0
+        knownVpns.forEach { (pkg, fallbackName) ->
+            val launch = try { pm.getLaunchIntentForPackage(pkg) } catch (_: Exception) { null } ?: return@forEach
+            foundVpnCount++
+            val appName = try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                pm.getApplicationLabel(ai).toString().ifBlank { fallbackName }
+            } catch (_: Exception) { fallbackName }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = makeRoundedBg(p.inputBg, p.inputBorder, 10f)
+                setPadding((12f * d).toInt(), (8f * d).toInt(), (8f * d).toInt(), (8f * d).toInt())
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (6f * d).toInt()
+                }
+            }
+            val tv = TextView(this).apply {
+                text = appName
+                setTextColor(p.text)
+                textSize = 13f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val openBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Open"
+                isAllCaps = false
+                setTextColor(p.text)
+                textSize = 11.5f
+                insetTop = 0; insetBottom = 0
+                strokeColor = ColorStateList.valueOf(p.inputBorder)
+                cornerRadius = (8f * d).toInt()
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (34f * d).toInt())
+                setOnClickListener {
+                    try { startActivity(launch) } catch (_: Exception) {}
+                }
+            }
+            row.addView(tv)
+            row.addView(openBtn)
+            appsList.addView(row)
+        }
+        if (foundVpnCount == 0) {
+            appsList.addView(TextView(this).apply {
+                text = "No known VPN apps detected on this phone. Install ProtonVPN / Cloudflare WARP / NordVPN to switch countries."
+                setTextColor(p.textMuted)
+                textSize = 11.5f
+            })
+        }
+
+        // Proxy profiles UI
+        fun renderProxies() {
+            proxyList.removeAllViews()
+            val activeUrl = getPrefs().getString("snapchat_proxy", "").orEmpty().trim()
+            val directRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val active = activeUrl.isBlank()
+                background = makeRoundedBg(if (active) p.chipActiveBg else p.inputBg, if (active) p.accent else p.inputBorder, 10f, if (active) 1.5f else 1f)
+                setPadding((12f * d).toInt(), (9f * d).toInt(), (10f * d).toInt(), (9f * d).toInt())
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (6f * d).toInt()
+                }
+                setOnClickListener {
+                    getPrefs().edit().putString("snapchat_proxy", "").apply()
+                    renderStatusBadge()
+                    renderProxies()
+                    fetchExitIp()
+                }
+            }
+            directRow.addView(TextView(this).apply {
+                text = if (activeUrl.isBlank()) "✓  Direct (Wi-Fi / Active VPN app)" else "Direct (Wi-Fi / Active VPN app)"
+                setTextColor(p.text)
+                textSize = 12.5f
+                setTypeface(null, if (activeUrl.isBlank()) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            })
+            proxyList.addView(directRow)
+
+            val profiles = loadProxyProfiles()
+            profiles.forEachIndexed { idx, (label, url) ->
+                val active = activeUrl == url
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = makeRoundedBg(if (active) p.chipActiveBg else p.inputBg, if (active) p.accent else p.inputBorder, 10f, if (active) 1.5f else 1f)
+                    setPadding((12f * d).toInt(), (8f * d).toInt(), (6f * d).toInt(), (8f * d).toInt())
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = (6f * d).toInt()
+                    }
+                    setOnClickListener {
+                        getPrefs().edit().putString("snapchat_proxy", url).apply()
+                        renderStatusBadge()
+                        renderProxies()
+                        fetchExitIp()
+                    }
+                }
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(this).apply {
+                    text = (if (active) "✓  " else "") + label
+                    setTextColor(p.text)
+                    textSize = 12.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                })
+                col.addView(TextView(this).apply {
+                    text = url
+                    setTextColor(p.textMuted)
+                    textSize = 10.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                })
+                val delBtn = TextView(this).apply {
+                    text = "✕"
+                    setTextColor(p.accent)
+                    textSize = 14f
+                    setPadding((10f * d).toInt(), (4f * d).toInt(), (10f * d).toInt(), (4f * d).toInt())
+                    setOnClickListener {
+                        val updated = loadProxyProfiles()
+                        if (idx in updated.indices) {
+                            val removed = updated.removeAt(idx)
+                            saveProxyProfiles(updated)
+                            if (getPrefs().getString("snapchat_proxy", "") == removed.second) {
+                                getPrefs().edit().putString("snapchat_proxy", "").apply()
+                            }
+                            renderStatusBadge()
+                            renderProxies()
+                        }
+                    }
+                }
+                row.addView(col)
+                row.addView(delBtn)
+                proxyList.addView(row)
+            }
+        }
+
+        btnAddProxy.setOnClickListener {
+            val lbl = inputLabel.text.toString().trim()
+            val url = inputUrl.text.toString().trim()
+            if (lbl.isBlank() || url.isBlank()) {
+                Toast.makeText(this, "Enter both a label/country and proxy URL", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("socks", true)) {
+                Toast.makeText(this, "Proxy URL must start with http://, https://, or socks5://", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val list = loadProxyProfiles()
+            list.add(lbl to url)
+            saveProxyProfiles(list)
+            getPrefs().edit().putString("snapchat_proxy", url).apply()
+            inputLabel.setText("")
+            inputUrl.setText("")
+            renderStatusBadge()
+            renderProxies()
+            fetchExitIp()
+            Toast.makeText(this, "Saved & activated $lbl", Toast.LENGTH_SHORT).show()
+        }
+
+        btnAndroidVpn.setOnClickListener {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+            } catch (_: Exception) {
+                try { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) } catch (_: Exception) {}
+            }
+        }
+        btnRefreshIp.setOnClickListener { renderStatusBadge(); fetchExitIp() }
+        btnTestSnap.setOnClickListener { testAllSites() }
+        btnClose.setOnClickListener { dlg.dismiss() }
+
+        renderStatusBadge()
+        renderProxies()
+        fetchExitIp()
+        dlg.show()
     }
 
     private fun showSettingsDialog() {
@@ -4907,6 +7299,7 @@ class MainActivity : AppCompatActivity() {
         dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         dlg.window?.setWindowAnimations(R.style.ClipFetchDialogAnim)
         val dlgRoot = dlg.findViewById<View>(R.id.btnCloseSettings).parent.parent as View
+        applyEdgeToEdgeInsets(dlgRoot)
 
         val prefs = getPrefs()
         val btnClose = dlg.findViewById<ImageButton>(R.id.btnCloseSettings)
@@ -4919,10 +7312,98 @@ class MainActivity : AppCompatActivity() {
         val swAutoClean = dlg.findViewById<SwitchMaterial>(R.id.setSwitchAutoClean)
         val txtStorage = dlg.findViewById<TextView>(R.id.setTxtStorage)
         val btnCleanTemp = dlg.findViewById<MaterialButton>(R.id.setBtnCleanTemp)
+        val txtAccStatus = dlg.findViewById<TextView>(R.id.setTxtAccountStatus)
+        val btnLoginIg = dlg.findViewById<MaterialButton>(R.id.setBtnLoginIg)
+        val btnLoginFb = dlg.findViewById<MaterialButton>(R.id.setBtnLoginFb)
+        val btnLoginYt = dlg.findViewById<MaterialButton>(R.id.setBtnLoginYt)
+        val btnLoginSnap = dlg.findViewById<MaterialButton>(R.id.setBtnLoginSnap)
+        val btnClearCookies = dlg.findViewById<MaterialButton>(R.id.setBtnClearCookies)
+        val btnOpenVpn = dlg.findViewById<MaterialButton>(R.id.setBtnOpenVpn)
+        val inputProxy = dlg.findViewById<EditText>(R.id.setInputProxy)
+        val btnSaveProxy = dlg.findViewById<MaterialButton>(R.id.setBtnSaveProxy)
         val btnUpdateEngine = dlg.findViewById<MaterialButton>(R.id.setBtnUpdateEngine)
         val btnViewLogs = dlg.findViewById<MaterialButton>(R.id.setBtnViewLogs)
         val txtVer = dlg.findViewById<TextView>(R.id.setTxtVersion)
+        val btnCheckAppUpdate = dlg.findViewById<MaterialButton>(R.id.setBtnCheckAppUpdate)
         val btnLicense = dlg.findViewById<MaterialButton>(R.id.setBtnLicense)
+
+        fun updateAccountStatus() {
+            val igOk = CookieStore.isInstagramLoggedIn(this)
+            val fbOk = CookieStore.isFacebookLoggedIn(this)
+            val ytOk = CookieStore.isYouTubeLoggedIn(this)
+            val scOk = CookieStore.isSnapchatLoggedIn(this)
+            txtAccStatus.text = "IG: ${if (igOk) "✓" else "Off"} · FB: ${if (fbOk) "✓" else "Off"} · YT: ${if (ytOk) "✓" else "Off"} · Snap: ${if (scOk) "✓" else "Off"}"
+        }
+        updateAccountStatus()
+        inputProxy.setText(prefs.getString("snapchat_proxy", "").orEmpty())
+        btnOpenVpn.setOnClickListener {
+            dlg.dismiss()
+            showVpnControlDialog()
+        }
+        btnSaveProxy.setOnClickListener {
+            val raw = inputProxy.text.toString().trim()
+            if (raw.isNotEmpty() && !raw.startsWith("http://", true) && !raw.startsWith("https://", true) && !raw.startsWith("socks", true)) {
+                Toast.makeText(this, "Start proxy with http://, https://, or socks5://", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            prefs.edit().putString("snapchat_proxy", raw).apply()
+            Toast.makeText(this, if (raw.isBlank()) "Proxy cleared (direct connection)" else "Proxy saved for Snapchat & TikTok!", Toast.LENGTH_SHORT).show()
+            ClipFetchApp.appendLog("Proxy", if (raw.isBlank()) "Cleared" else "Saved custom Snapchat & TikTok proxy")
+        }
+        btnLoginFb.setOnClickListener {
+            showWebLoginDialog(
+                title = "Sign in to Facebook",
+                loginUrl = "https://m.facebook.com/login/",
+                domain = ".facebook.com",
+                captureUrls = listOf(
+                    "https://m.facebook.com/",
+                    "https://www.facebook.com/"
+                ),
+                checkLoggedIn = { CookieStore.isFacebookLoggedIn(this) },
+                onSaved = { updateAccountStatus() }
+            )
+        }
+        btnLoginSnap.setOnClickListener {
+            showWebLoginDialog(
+                title = "Sign in to Snapchat",
+                loginUrl = "https://accounts.snapchat.com/accounts/v2/login",
+                domain = ".snapchat.com",
+                captureUrls = listOf(
+                    "https://www.snapchat.com/",
+                    "https://story.snapchat.com/",
+                    "https://web.snapchat.com/",
+                    "https://accounts.snapchat.com/"
+                ),
+                checkLoggedIn = { CookieStore.isSnapchatLoggedIn(this) },
+                onSaved = { updateAccountStatus() }
+            )
+        }
+        btnLoginIg.setOnClickListener {
+            showWebLoginDialog(
+                title = "Sign in to Instagram",
+                loginUrl = "https://www.instagram.com/accounts/login/",
+                domain = ".instagram.com",
+                captureUrls = listOf("https://www.instagram.com/", "https://i.instagram.com/"),
+                checkLoggedIn = { CookieStore.isInstagramLoggedIn(this) },
+                onSaved = { updateAccountStatus() }
+            )
+        }
+        btnLoginYt.setOnClickListener {
+            showWebLoginDialog(
+                title = "Sign in to YouTube",
+                loginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/",
+                domain = ".youtube.com",
+                captureUrls = listOf("https://www.youtube.com/", "https://m.youtube.com/", "https://www.google.com/"),
+                checkLoggedIn = { CookieStore.isYouTubeLoggedIn(this) },
+                onSaved = { updateAccountStatus() }
+            )
+        }
+        btnClearCookies.setOnClickListener {
+            CookieStore.clearAll(this)
+            updateAccountStatus()
+            Toast.makeText(this, "Cleared all saved logins & cookies", Toast.LENGTH_SHORT).show()
+            ClipFetchApp.appendLog("Auth", "Cleared all cookies")
+        }
 
         txtVer.text = "ClipFetch v${BuildConfig.VERSION_NAME}"
 
@@ -4991,8 +7472,302 @@ class MainActivity : AppCompatActivity() {
         }
         btnUpdateEngine.setOnClickListener { updateYtDlp() }
         btnViewLogs.setOnClickListener { showLogsDialog() }
+        btnCheckAppUpdate.setOnClickListener { checkForAppUpdate(silent = false) }
         btnLicense.setOnClickListener { showAboutDialog() }
         btnClose.setOnClickListener { dlg.dismiss() }
+        dlg.show()
+    }
+
+    // --- Built-In GitHub Releases App Updater ---
+
+    private fun compareSemVer(a: String, b: String): Int {
+        val pa = a.trim().removePrefix("v").removePrefix("V").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = b.trim().removePrefix("v").removePrefix("V").substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
+        val n = maxOf(pa.size, pb.size)
+        for (i in 0 until n) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    private fun checkForAppUpdate(silent: Boolean) {
+        if (!silent) {
+            Toast.makeText(this, "Checking GitHub for ClipFetch updates…", Toast.LENGTH_SHORT).show()
+        }
+        lifecycleScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                try {
+                    val conn = URL("https://api.github.com/repos/Parthsharma321/ClipFetch/releases/latest").openConnection() as HttpURLConnection
+                    conn.requestMethod = "GET"
+                    conn.connectTimeout = 9000
+                    conn.readTimeout = 9000
+                    conn.setRequestProperty("User-Agent", "ClipFetch-Android/${BuildConfig.VERSION_NAME}")
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        conn.disconnect()
+                        return@withContext null
+                    }
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    org.json.JSONObject(body)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (info == null) {
+                if (!silent) Toast.makeText(this@MainActivity, "Could not reach GitHub Releases. Check your connection.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val tag = info.optString("tag_name").trim()
+            val cleanLatest = tag.removePrefix("v").removePrefix("V")
+            val current = BuildConfig.VERSION_NAME
+            if (cleanLatest.isBlank() || compareSemVer(cleanLatest, current) <= 0) {
+                if (!silent) Toast.makeText(this@MainActivity, "You're up to date (v$current)!", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            // Pick matching ABI APK asset (arm64-v8a / armeabi-v7a / universal fallback)
+            val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" } ?: "arm64-v8a"
+            val assets = info.optJSONArray("assets")
+            var apkUrl = ""
+            var apkName = ""
+            var apkSize = 0L
+            if (assets != null) {
+                val apkAssets = mutableListOf<Triple<String, String, Long>>()
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name")
+                    val dlUrl = a.optString("browser_download_url")
+                    val sz = a.optLong("size", 0L)
+                    if (name.endsWith(".apk", ignoreCase = true) && dlUrl.startsWith("http")) {
+                        apkAssets.add(Triple(name, dlUrl, sz))
+                    }
+                }
+                val chosen = apkAssets.firstOrNull { preferredAbi in it.first }
+                    ?: apkAssets.firstOrNull { "universal" in it.first.lowercase(Locale.US) }
+                    ?: apkAssets.firstOrNull()
+                if (chosen != null) {
+                    apkName = chosen.first
+                    apkUrl = chosen.second
+                    apkSize = chosen.third
+                }
+            }
+            val notes = info.optString("body").trim().ifBlank { "Bug fixes and improvements." }.take(1200)
+            val htmlUrl = info.optString("html_url").ifBlank { "https://github.com/Parthsharma321/ClipFetch/releases/latest" }
+            val msg = buildString {
+                append("New version: v$cleanLatest (current: v$current)\n")
+                if (apkSize > 0L) append("Download size: ${formatBytes(apkSize)} ($preferredAbi)\n")
+                append("\n$notes")
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("ClipFetch Update Available")
+                .setMessage(msg)
+                .setPositiveButton(if (apkUrl.isNotBlank()) "Download & Install" else "Open Releases") { _, _ ->
+                    if (apkUrl.isNotBlank()) {
+                        downloadAndInstallUpdate(apkUrl, apkName.ifBlank { "ClipFetch-v$cleanLatest.apk" }, apkSize)
+                    } else {
+                        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl))) } catch (_: Exception) {}
+                    }
+                }
+                .setNegativeButton("Later", null)
+                .show()
+        }
+    }
+
+    private fun downloadAndInstallUpdate(apkUrl: String, fileName: String, expectedSize: Long) {
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20f * d).toInt(), (14f * d).toInt(), (20f * d).toInt(), (10f * d).toInt())
+        }
+        val statusTv = TextView(this).apply {
+            text = "Connecting to GitHub…"
+            textSize = 13f
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            isIndeterminate = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (10f * d).toInt()
+            }
+        }
+        box.addView(statusTv)
+        box.addView(bar)
+        val pDlg = AlertDialog.Builder(this)
+            .setTitle("Downloading $fileName")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        pDlg.show()
+
+        lifecycleScope.launch {
+            val outFile = File(cacheDir, "ClipFetch-update.apk")
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    if (outFile.exists()) outFile.delete()
+                    val conn = URL(apkUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "ClipFetch-Android/${BuildConfig.VERSION_NAME}")
+                    if (conn.responseCode !in 200..299) {
+                        conn.disconnect()
+                        return@withContext false
+                    }
+                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
+                    var done = 0L
+                    var lastUi = 0L
+                    conn.inputStream.use { inp ->
+                        outFile.outputStream().use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                done += r
+                                val now = System.currentTimeMillis()
+                                if (now - lastUi > 150L) {
+                                    lastUi = now
+                                    val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                                    runOnUiThread {
+                                        bar.isIndeterminate = total <= 0L
+                                        bar.progress = pct
+                                        statusTv.text = if (total > 0L) "$pct% · ${formatBytes(done)} / ${formatBytes(total)}" else formatBytes(done)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                    outFile.exists() && outFile.length() > 1_000_000L
+                } catch (e: Exception) {
+                    ClipFetchApp.appendLog("Updater", "Download failed: ${e.message}")
+                    false
+                }
+            }
+            pDlg.dismiss()
+            if (!ok) {
+                Toast.makeText(this@MainActivity, "Update download failed. Please retry.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            installApkFile(outFile)
+        }
+    }
+
+    private fun installApkFile(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow App Installs")
+                .setMessage("Android requires permission for ClipFetch to install downloaded updates. Enable 'Allow from this source', then tap Install again.")
+                .setPositiveButton("Open Settings") { _, _ ->
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                    } catch (_: Exception) {}
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not launch installer: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showWebLoginDialog(
+        title: String,
+        loginUrl: String,
+        domain: String,
+        captureUrls: List<String>,
+        checkLoggedIn: () -> Boolean,
+        onSaved: () -> Unit
+    ) {
+        val dlg = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        dlg.setContentView(R.layout.dialog_login_web)
+        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        dlg.window?.setWindowAnimations(R.style.ClipFetchDialogAnim)
+
+        val p = themePalette()
+        val txtTitle = dlg.findViewById<TextView>(R.id.txtLoginTitle)
+        val btnSave = dlg.findViewById<MaterialButton>(R.id.btnSaveLogin)
+        val btnClose = dlg.findViewById<ImageButton>(R.id.btnCloseLogin)
+        val prog = dlg.findViewById<ProgressBar>(R.id.loginProgress)
+        val wv = dlg.findViewById<android.webkit.WebView>(R.id.loginWebView)
+        txtTitle.text = title
+
+        val root = btnClose.parent.parent as ViewGroup
+        applyEdgeToEdgeInsets(root)
+        root.setBackgroundColor(p.bg)
+        root.getChildAt(0).setBackgroundColor(p.surface)
+        recolorDialogRecursive(root, p)
+        dlg.window?.let { w ->
+            w.statusBarColor = p.surface
+            w.navigationBarColor = p.bg
+            androidx.core.view.WindowInsetsControllerCompat(w, w.decorView).apply {
+                isAppearanceLightStatusBars = !p.isDark
+                isAppearanceLightNavigationBars = !p.isDark
+            }
+        }
+
+        val cm = android.webkit.CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(wv, true)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            userAgentString =
+                "Mozilla/5.0 (Linux; Android 13; SM-A127F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        }
+        wv.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
+                prog.progress = newProgress
+                prog.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            }
+        }
+        wv.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                val count = CookieStore.captureFromWebView(this@MainActivity, captureUrls, domain)
+                if (count > 0 && checkLoggedIn()) {
+                    onSaved()
+                    btnSave.text = "Saved ✓"
+                }
+            }
+        }
+        btnSave.setOnClickListener {
+            val count = CookieStore.captureFromWebView(this@MainActivity, captureUrls, domain)
+            onSaved()
+            if (checkLoggedIn()) {
+                Toast.makeText(this, "Signed in! Saved $count session cookie(s) privately.", Toast.LENGTH_SHORT).show()
+                ClipFetchApp.appendLog("Auth", "$title connected ($count cookies)")
+                dlg.dismiss()
+            } else {
+                Toast.makeText(this, "Complete sign-in first, then tap Save.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnClose.setOnClickListener {
+            CookieStore.captureFromWebView(this@MainActivity, captureUrls, domain)
+            onSaved()
+            dlg.dismiss()
+        }
+        dlg.setOnDismissListener {
+            try { wv.destroy() } catch (_: Exception) {}
+        }
+        wv.loadUrl(loginUrl)
         dlg.show()
     }
 

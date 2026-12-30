@@ -20,6 +20,7 @@ class ClipFetchApp : Application() {
     companion object {
         const val TAG = "ClipFetch"
         const val PREFS_NAME = "clipfetch_prefs"
+        @Volatile var appContext: Context? = null
         @Volatile var isEngineReady = false
         @Volatile var initError: String? = null
         @Volatile var lastCrashTrace: String? = null
@@ -30,6 +31,7 @@ class ClipFetchApp : Application() {
 
         fun appendLog(tag: String, msg: String) {
             val line = "[${timeFmt.format(Date())}] [$tag] ${msg.take(260)}"
+            try { Log.i("ClipFetch", "[$tag] ${msg.take(260)}") } catch (_: Throwable) {}
             synchronized(logLock) {
                 if (appLogs.size >= 260) appLogs.removeFirst()
                 appLogs.addLast(line)
@@ -155,6 +157,7 @@ class ClipFetchApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
         applySavedTheme(this)
         appendLog("App", "ClipFetch v${BuildConfig.VERSION_NAME} starting")
 

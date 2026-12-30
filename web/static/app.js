@@ -5,6 +5,8 @@
     facebook: "Facebook",
     twitter: "X / Twitter",
     spotify: "Spotify",
+    snapchat: "Snapchat",
+    tiktok: "TikTok",
   };
 
   const state = {
@@ -17,6 +19,7 @@
     photoFormat: "original",
     photoQuality: 92,
     selectedPhotos: new Set(),
+    selectedStories: new Set(),
     activePhotoIdx: 0,
     lightboxOpen: false,
     rawFilter: "all",
@@ -204,7 +207,21 @@
       setPill("pillFfmpeg", h.ffmpeg, "FFmpeg", h.ffmpeg_version || "FFmpeg not found");
       setPill("pillJs", Boolean(h.js_runtime), h.js_runtime || "No JS", h.js_runtime_version || "No JS runtime detected");
       updateCookieButton(h.cookie_mode || "none");
+      updateVpnTopIndicator(h.active_proxy || "");
     } catch {}
+  }
+
+  function updateVpnTopIndicator(activeProxy) {
+    const btn = $("vpnBtn");
+    const lbl = $("vpnBtnLabel");
+    if (!btn || !lbl) return;
+    if (activeProxy) {
+      btn.classList.add("active");
+      lbl.textContent = "PROXY";
+    } else {
+      btn.classList.remove("active");
+      lbl.textContent = "VPN";
+    }
   }
 
   function updateCookieButton(mode) {
@@ -260,6 +277,18 @@
       if (!res.ok) throw new Error(data.detail || "Could not load media.");
       renderMedia(data);
     } catch (err) {
+      // Clear previous media & preview so stale files can never download after an error!
+      state.video = null;
+      state.selectedPhotos.clear();
+      state.selectedStories.clear();
+      state.rawFormatId = "";
+      $("workspace").classList.add("hidden");
+      const vEl = $("html5PreviewVideo");
+      if (vEl) { vEl.pause(); vEl.removeAttribute("src"); }
+      if (state.ytPlayer && typeof state.ytPlayer.destroy === "function") {
+        try { state.ytPlayer.destroy(); } catch {}
+        state.ytPlayer = null;
+      }
       showError(err.message || "Failed to fetch media info.");
     } finally {
       $("fetchBtn").disabled = false;
@@ -310,6 +339,8 @@
     state.endSec = state.duration;
     state.rawFormatId = "";
     state.selectedPhotos = new Set();
+    state.selectedStories = new Set();
+    renderStorySelector(data.story_items || []);
 
     // Reset players
     if (state.ytPlayer && typeof state.ytPlayer.destroy === "function") {
@@ -707,9 +738,9 @@
       const qual = f.kind === "audio" ? "audio" : `${f.resolution}${f.fps ? ` @${f.fps}` : ""}`;
       tr.innerHTML = `
         <td class="mono"><strong>${f.format_id}</strong></td>
-        <td><span class="kind-tag">${f.kind}</span></td>
+        <td><span class="kind-tag ${f.kind === "photo" ? "photo" : ""}">${f.kind}</span></td>
         <td class="mono">${f.ext}</td>
-        <td class="mono">${qual}</td>
+        <td class="mono">${qual}${f.note ? ` <small style="opacity:.65">(${f.note})</small>` : ""}</td>
         <td class="mono">${codecs}</td>
         <td class="mono">${f.tbr ? `${f.tbr}k` : "—"}</td>
         <td class="mono">${f.filesize ? formatBytes(f.filesize) : "—"}</td>
@@ -1248,20 +1279,45 @@
       return;
     }
 
-    const outputFormat =
+    // Direct clean download for raw story-N, Snapchat .1034/.1023, or TikTok direct stream
+    let directUrl = null;
+    let directExt = null;
+    if (state.mode === "raw" && state.video && Array.isArray(state.video.formats)) {
+      const rf = state.video.formats.find((x) => x.format_id === rawId);
+      if (rf && rf.url && (rf.format_id.startsWith("story-") || rf.format_id.startsWith("tt-"))) {
+        directUrl = rf.url;
+        directExt = rf.ext;
+      }
+    } else if (state.mode === "video" && state.video && (state.video.platform === "snapchat" || state.video.platform === "tiktok")) {
+      const storyItems = state.video.story_items || [];
+      if (storyItems.length === 1 && storyItems[0].url) {
+        directUrl = storyItems[0].url;
+        directExt = storyItems[0].ext || "mp4";
+      } else if (state.video.platform === "tiktok" && Array.isArray(state.video.formats)) {
+        const pref = state.video.formats.find((x) => x.kind === "video+audio" && x.url);
+        if (pref) {
+          directUrl = pref.url;
+          directExt = pref.ext || "mp4";
+        }
+      }
+    }
+
+    const outputFormat = directExt || (
       state.mode === "audio" ? state.audioFormat :
       state.mode === "photo" ? state.photoFormat :
-      state.videoFormat;
+      state.videoFormat
+    );
 
     const matchedPreset = getResolvedPreset();
     const payload = {
       url: state.video.url,
-      mode: state.mode,
+      mode: state.mode === "raw" && directExt === "jpg" ? "raw" : state.mode,
       output_format: outputFormat,
       quality: state.videoQuality,
       audio_bitrate: state.audioBitrate,
       raw_format_id: state.mode === "raw" ? rawId : null,
       selected_format_id: state.mode !== "raw" && matchedPreset ? matchedPreset.format_id : null,
+      direct_url: directUrl,
       start_time: startStr,
       end_time: endStr,
       accurate_cut: shouldAutoReencodeTrim(),
@@ -2039,6 +2095,64 @@
       $("settingsModal").classList.add("hidden");
       $("cookiesBtn").click();
     });
+    $("setOpenVpnBtn").addEventListener("click", () => {
+      $("settingsModal").classList.add("hidden");
+      openVpnModal();
+    });
+    $("setCheckUpdateBtn").addEventListener("click", () => checkForAppUpdate(false));
+
+    // VPN & Network Control Modal
+    $("vpnBtn").addEventListener("click", openVpnModal);
+    $("closeVpnModal").addEventListener("click", () => $("vpnModal").classList.add("hidden"));
+    $("vpnModal").addEventListener("click", (e) => {
+      if (e.target === $("vpnModal")) $("vpnModal").classList.add("hidden");
+    });
+    $("vpnRefreshIpBtn").addEventListener("click", loadVpnIpStatus);
+    $("vpnTestSitesBtn").addEventListener("click", testAllSites);
+    $("vpnAddProxyBtn").addEventListener("click", async () => {
+      const label = $("vpnProxyLabel").value.trim();
+      const url = $("vpnProxyUrl").value.trim();
+      if (!label || !url) { showToast("Enter both a label and proxy URL."); return; }
+      try {
+        const res = await fetch("/api/network/proxies", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label, url }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Could not save proxy.");
+        $("vpnProxyLabel").value = "";
+        $("vpnProxyUrl").value = "";
+        updateVpnTopIndicator(data.active_proxy || "");
+        renderProxyProfiles(data.active_proxy || "", data.profiles || []);
+        loadVpnIpStatus();
+        showToast(`Saved & activated ${label}`);
+      } catch (err) { showToast(err.message); }
+    });
+
+    // Multi-story carousel actions
+    $("storySelectAllBtn").addEventListener("click", () => {
+      const items = (state.video && state.video.story_items) || [];
+      items.forEach((_, idx) => state.selectedStories.add(idx));
+      renderStorySelector(items);
+    });
+    $("storySelectNoneBtn").addEventListener("click", () => {
+      state.selectedStories.clear();
+      renderStorySelector((state.video && state.video.story_items) || []);
+    });
+    $("storyRawToggleBtn").addEventListener("click", () => {
+      setActiveMode(state.mode === "raw" ? "video" : "raw");
+      if (state.mode === "raw") renderRawTable();
+      $("storyRawToggleBtn").textContent = state.mode === "raw" ? "Hide Raw" : "Raw Formats";
+    });
+    $("storyDownloadBtn").addEventListener("click", queueSelectedStories);
+
+    // App Update Modal
+    $("closeAppUpdateModal").addEventListener("click", () => $("appUpdateModal").classList.add("hidden"));
+    $("appUpdateLaterBtn").addEventListener("click", () => $("appUpdateModal").classList.add("hidden"));
+    $("appUpdateModal").addEventListener("click", (e) => {
+      if (e.target === $("appUpdateModal")) $("appUpdateModal").classList.add("hidden");
+    });
     $("setViewLogsBtn").addEventListener("click", async () => {
       $("logsModal").classList.remove("hidden");
       $("logsBody").textContent = "Loading logs…";
@@ -2069,6 +2183,11 @@
         const res = await fetch("/api/cookies/status");
         const st = await res.json();
         updateCookieButton(st.mode || "none");
+        const pl = st.platforms || {};
+        const badgeEl = $("cookiePlatformsStatus");
+        if (badgeEl) {
+          badgeEl.textContent = `IG: ${pl.ig ? "✓" : "Off"} · FB: ${pl.fb ? "✓" : "Off"} · YT: ${pl.yt ? "✓" : "Off"} · Snap: ${pl.snap ? "✓" : "Off"}`;
+        }
       } catch {}
     });
     $("closeCookiesModal").addEventListener("click", () => $("cookiesModal").classList.add("hidden"));
@@ -2112,8 +2231,221 @@
     });
   }
 
+  function renderStorySelector(items) {
+    const sec = $("storySelectorSection");
+    const strip = $("storyStrip");
+    if (!sec || !strip) return;
+    if (!items || items.length <= 1) {
+      sec.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    sec.classList.remove("hidden");
+    strip.innerHTML = "";
+    const selCount = state.selectedStories.size;
+    const vidCnt = items.filter((x) => x.is_video).length;
+    const phoCnt = items.length - vidCnt;
+    $("storyCountLabel").textContent = selCount > 0
+      ? `${selCount} OF ${items.length} SELECTED`
+      : `STORY (${vidCnt} VID · ${phoCnt} PHOTO)`;
+    $("storyDownloadBtn").textContent = selCount > 0
+      ? `Download Selected (${selCount})`
+      : `Download All (${items.length})`;
+    $("storyRawToggleBtn").textContent = state.mode === "raw" ? "Hide Raw" : "Raw Formats";
+
+    items.forEach((si, idx) => {
+      const card = document.createElement("div");
+      card.className = `story-card${state.selectedStories.has(idx) ? " selected" : ""}`;
+      card.innerHTML = `
+        <img src="${si.thumbnail || ""}" alt="Story ${idx + 1}" />
+        <span class="st-check">${state.selectedStories.has(idx) ? "✓" : ""}</span>
+        <span class="st-badge">${si.is_video ? "▶ MP4" : "PHOTO"}</span>
+        <div class="st-size mono">${si.filesize ? formatBytes(si.filesize) : (si.is_video ? "MP4" : "JPG")}</div>
+      `;
+      card.addEventListener("click", () => {
+        if (state.selectedStories.has(idx)) state.selectedStories.delete(idx);
+        else state.selectedStories.add(idx);
+        renderStorySelector(items);
+      });
+      strip.appendChild(card);
+    });
+  }
+
+  function queueSelectedStories() {
+    if (!state.video) return;
+    const items = state.video.story_items || [];
+    if (!items.length) return;
+    const chosen = state.selectedStories.size > 0
+      ? Array.from(state.selectedStories).sort((a, b) => a - b)
+      : items.map((_, i) => i);
+    const stemBase = (state.video.title || "Story").replace(/\s*\(\d+\s+items\)$/, "");
+    chosen.forEach((idx) => {
+      const si = items[idx];
+      if (!si || !si.url) return;
+      state.queue.push({
+        id: `q_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        title: `${stemBase} ${idx + 1}`,
+        summary: `Story ${idx + 1}/${items.length} · ${si.is_video ? "Original MP4" : "Original Photo"}`,
+        payload: {
+          url: state.video.url,
+          mode: "raw",
+          output_format: si.ext || (si.is_video ? "mp4" : "jpg"),
+          raw_format_id: `story-${idx + 1}`,
+          direct_url: si.url,
+          title_hint: `${stemBase} ${idx + 1}`,
+        },
+        status: "queued",
+        detail: "",
+        jobId: null,
+      });
+    });
+    $("progressCard").classList.remove("hidden");
+    renderQueueUI();
+    showToast(`Queued ${chosen.length} story item(s)!`);
+    if (!state.isQueueRunning) processNextQueueItem();
+  }
+
+  async function openVpnModal() {
+    $("vpnModal").classList.remove("hidden");
+    loadVpnIpStatus();
+    try {
+      const res = await fetch("/api/network/proxies");
+      const data = await res.json();
+      updateVpnTopIndicator(data.active_proxy || "");
+      renderProxyProfiles(data.active_proxy || "", data.profiles || []);
+    } catch {}
+  }
+
+  async function loadVpnIpStatus() {
+    $("vpnCountryText").textContent = "Checking IP & country…";
+    $("vpnIpDetails").textContent = "Contacting ipwho.is…";
+    try {
+      const res = await fetch("/api/network/status");
+      const d = await res.json();
+      const badge = $("vpnStatusBadge");
+      if (d.active_proxy) {
+        badge.textContent = "● PROXY ACTIVE";
+        badge.style.color = "#f59e0b";
+      } else {
+        badge.textContent = "DIRECT";
+        badge.style.color = "";
+      }
+      if (d.ok) {
+        $("vpnCountryText").textContent = `${d.flag || "🌐"}  ${d.country || "Unknown"}`;
+        $("vpnIpDetails").textContent = `IP: ${d.ip}${d.city ? ` · ${d.city}` : ""}${d.isp ? ` · ${d.isp}` : ""}`;
+      } else {
+        $("vpnCountryText").textContent = "Could not detect IP";
+        $("vpnIpDetails").textContent = "Check your internet or proxy URL.";
+      }
+    } catch {
+      $("vpnCountryText").textContent = "Network check failed";
+      $("vpnIpDetails").textContent = "Try again.";
+    }
+  }
+
+  function renderProxyProfiles(activeProxy, profiles) {
+    const list = $("vpnProxyList");
+    list.innerHTML = "";
+    const direct = document.createElement("div");
+    direct.className = `vpn-proxy-row${!activeProxy ? " active" : ""}`;
+    direct.innerHTML = `<div><strong>${!activeProxy ? "✓ " : ""}Direct (Normal Internet / PC VPN)</strong></div>`;
+    direct.addEventListener("click", async () => {
+      await fetch("/api/network/proxy-active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: "" }),
+      });
+      updateVpnTopIndicator("");
+      renderProxyProfiles("", profiles);
+      loadVpnIpStatus();
+    });
+    list.appendChild(direct);
+
+    profiles.forEach((pf, idx) => {
+      const isAct = activeProxy === pf.url;
+      const row = document.createElement("div");
+      row.className = `vpn-proxy-row${isAct ? " active" : ""}`;
+      row.innerHTML = `<div><strong>${isAct ? "✓ " : ""}${pf.label}</strong><small class="mono">${pf.url}</small></div>`;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn btn-ghost btn-sm danger-link";
+      del.textContent = "✕";
+      del.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const r = await fetch(`/api/network/proxies?index=${idx}`, { method: "DELETE" });
+        const d = await r.json();
+        updateVpnTopIndicator(d.active_proxy || "");
+        renderProxyProfiles(d.active_proxy || "", d.profiles || []);
+        loadVpnIpStatus();
+      });
+      row.addEventListener("click", async () => {
+        await fetch("/api/network/proxy-active", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: pf.url }),
+        });
+        updateVpnTopIndicator(pf.url);
+        renderProxyProfiles(pf.url, profiles);
+        loadVpnIpStatus();
+      });
+      row.appendChild(del);
+      list.appendChild(row);
+    });
+  }
+
+  async function testAllSites() {
+    const btn = $("vpnTestSitesBtn");
+    const box = $("vpnSitesList");
+    btn.disabled = true;
+    btn.textContent = "Testing…";
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="vpn-site-row"><span>Checking all 7 platforms…</span></div>`;
+    try {
+      const res = await fetch("/api/network/test-sites");
+      const data = await res.json();
+      box.innerHTML = "";
+      (data.results || []).forEach((it) => {
+        const cls = it.ok ? "vpn-site-ok" : (it.blocked ? "vpn-site-warn" : "vpn-site-err");
+        const label = it.ok ? `✓ HTTP ${it.status} · ${it.ms}ms` : (it.blocked ? `⚠ Blocked (${it.status})` : "✕ Unreachable");
+        const row = document.createElement("div");
+        row.className = "vpn-site-row";
+        row.innerHTML = `<strong>${it.name}</strong><span class="${cls} mono">${label}</span>`;
+        box.appendChild(row);
+      });
+    } catch {
+      box.innerHTML = `<div class="vpn-site-row"><span class="vpn-site-err">Failed to run site checks.</span></div>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Test All Sites";
+    }
+  }
+
+  async function checkForAppUpdate(silent = false) {
+    if (!silent) showToast("Checking GitHub for updates…");
+    try {
+      const res = await fetch("/api/app-update");
+      const d = await res.json();
+      if (!d.ok) {
+        if (!silent) showToast(d.error || "Could not reach GitHub Releases.");
+        return;
+      }
+      if (!d.has_update) {
+        if (!silent) showToast(`You're up to date (v${d.current_version})!`);
+        return;
+      }
+      $("appUpdateVerText").textContent = `v${d.current_version} → v${d.latest_version}${d.asset_size ? ` · ${formatBytes(d.asset_size)}` : ""}`;
+      $("appUpdateNotes").textContent = d.release_notes || "Bug fixes and improvements.";
+      $("appUpdateDlBtn").href = d.asset_url || d.html_url;
+      $("appUpdateDlBtn").textContent = d.asset_name ? `Download ${d.asset_name}` : "Open GitHub Releases";
+      $("appUpdateModal").classList.remove("hidden");
+    } catch {
+      if (!silent) showToast("Could not check for updates.");
+    }
+  }
+
   initTheme();
   initEvents();
   checkHealth();
   loadHistory();
+  setTimeout(() => checkForAppUpdate(true), 4000);
 })();

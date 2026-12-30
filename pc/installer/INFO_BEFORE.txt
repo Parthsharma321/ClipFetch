@@ -1,29 +1,32 @@
-ClipFetch v2.1.0 — Multi-Platform Media Downloader
+ClipFetch v3.0.0 — Multi-Platform Media Downloader
 Developed by Parth Sharma  |  MIT License (c) 2026
 ============================================================
 
 Thank you for installing ClipFetch!
 
 ClipFetch is a fast, ad-free Windows desktop app for downloading
-videos, audio, reels, shorts, and photo posts right from your PC.
+videos, stories, audio, reels, shorts, and photo posts right from your PC.
 
 
 SUPPORTED PLATFORMS
   • YouTube      — Videos, Shorts, Music, Post images, Chapters, Live replays
-  • Instagram    — Reels, Videos, Photos, and Multi-item carousels
-  • Facebook     — Videos, Reels, Watch clips, and Photo posts
+  • Instagram    — Reels, Videos, Stories, Photos, and Multi-item carousels
+  • Facebook     — Videos, Reels, Stories, Watch clips, and Photo posts
   • X (Twitter)  — Videos, GIFs, Photos, and Threads
   • Spotify      — Single tracks with accurate matching, artwork & ID3 tags
+  • Snapchat     — Watermark-free Spotlights, Snaps & Video+Photo Stories
+  • TikTok       — Watermark-free HD/SD videos & photo slideshows
 
 
-WHAT'S NEW IN v2.1.0
-  • Exact file sizes shown in Format & Quality before downloading
-    across YouTube, Instagram, Facebook, X, and Spotify
-  • In-player quality selector button on the video preview
-    (supports both muxed and adaptive HD/4K video + synced audio)
-  • Improved setup wizard with full app details and quick-start guide
-  • All mobile parity features: Downloads queue, Smart AUTO CUT,
-    H:M:S timestamp picker, Settings, Light/Dark theme, and more
+WHAT'S NEW IN v3.0.0 (FULL ANDROID v4.0.3 PARITY)
+  • Added Snapchat (watermark-free .1034 videos + .1023 photo stories)
+  • Added TikTok (watermark-free HD/SD videos + photo slideshows)
+  • Added Instagram & Facebook Stories with multi-select carousel
+  • Added VPN & Network Control modal (live IP/country, Test All 7 Sites,
+    and Custom Proxy Profiles for Snapchat & TikTok)
+  • Added Raw Formats Photo filter + all story items listed in Raw mode
+  • Added built-in GitHub Releases App Updater (auto-check + Settings)
+  • Auto-clears previous media/preview on link fetch errors
 
 
 WHAT THIS INSTALLER DOES

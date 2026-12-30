@@ -54,6 +54,8 @@ AUTH_DIR.mkdir(parents=True, exist_ok=True)
 
 READY_FILE_TTL_SECONDS = 300  # auto-clean temp files after 5 minutes if never fetched
 
+APP_VERSION = "3.0.0"
+
 PLATFORM_HOSTS: dict[str, set[str]] = {
     "youtube": {
         "youtube.com",
@@ -95,6 +97,19 @@ PLATFORM_HOSTS: dict[str, set[str]] = {
         "www.spotify.com",
         "spotify.link",
     },
+    "snapchat": {
+        "snapchat.com",
+        "www.snapchat.com",
+        "story.snapchat.com",
+        "web.snapchat.com",
+    },
+    "tiktok": {
+        "tiktok.com",
+        "www.tiktok.com",
+        "m.tiktok.com",
+        "vm.tiktok.com",
+        "vt.tiktok.com",
+    },
 }
 
 ALL_ALLOWED_HOSTS: set[str] = set().union(*PLATFORM_HOSTS.values())
@@ -113,6 +128,14 @@ MEDIA_CDN_SUFFIXES = (
     "x.com",
     "spotifycdn.com",
     "scdn.co",
+    "sc-cdn.net",
+    "snapchat.com",
+    "tiktokcdn.com",
+    "tiktokcdn-us.com",
+    "tikwm.com",
+    "byteoversea.com",
+    "ibytedtos.com",
+    "tiktokv.com",
 )
 
 VIDEO_FORMATS = {"mp4", "mkv", "webm", "mov", "avi", "gif"}
@@ -255,20 +278,126 @@ def _get_version(binary_path: Optional[str], args: list[str]) -> Optional[str]:
         return None
 
 
-def _load_cookie_mode() -> str:
+def _load_settings() -> dict[str, Any]:
     try:
         if SETTINGS_FILE.is_file():
             data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            mode = str(data.get("cookie_mode", "none")).lower()
-            if mode in VALID_COOKIE_MODES:
-                return mode
+            if isinstance(data, dict):
+                return data
     except Exception:
         pass
-    return "none"
+    return {}
+
+
+def _save_settings(data: dict[str, Any]) -> None:
+    SETTINGS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _load_cookie_mode() -> str:
+    mode = str(_load_settings().get("cookie_mode", "none")).lower()
+    return mode if mode in VALID_COOKIE_MODES else "none"
 
 
 def _save_cookie_mode(mode: str) -> None:
-    SETTINGS_FILE.write_text(json.dumps({"cookie_mode": mode}), encoding="utf-8")
+    data = _load_settings()
+    data["cookie_mode"] = mode
+    _save_settings(data)
+
+
+def _get_active_proxy() -> str:
+    return str(_load_settings().get("proxy", "") or "").strip()
+
+
+def _set_active_proxy(proxy_url: str) -> None:
+    data = _load_settings()
+    data["proxy"] = proxy_url.strip()
+    _save_settings(data)
+
+
+def _load_proxy_profiles() -> list[dict[str, str]]:
+    raw = _load_settings().get("proxy_profiles", [])
+    out: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                lbl = str(item.get("label", "")).strip()
+                url = str(item.get("url", "")).strip()
+                if lbl and url:
+                    out.append({"label": lbl, "url": url})
+    return out
+
+
+def _save_proxy_profiles(profiles: list[dict[str, str]]) -> None:
+    data = _load_settings()
+    data["proxy_profiles"] = profiles
+    _save_settings(data)
+
+
+def _build_requests_proxies(for_url: str = "", force: bool = False) -> Optional[dict[str, str]]:
+    p = _get_active_proxy()
+    if not p:
+        return None
+    low = for_url.lower()
+    if force or any(k in low for k in ("snapchat.com", "sc-cdn.net", "tiktok.com", "tikwm.com", "tiktokcdn", "tiktokv.com", "ipwho.is")):
+        return {"http": p, "https": p}
+    return None
+
+
+def _cookie_platforms_status() -> dict[str, bool]:
+    out = {"ig": False, "fb": False, "yt": False, "snap": False}
+    if not COOKIES_FILE.is_file():
+        return out
+    try:
+        txt = COOKIES_FILE.read_text(encoding="utf-8", errors="ignore")
+        for line in txt.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 7:
+                continue
+            dom, name, val = parts[0].lower(), parts[5], parts[6]
+            if not val:
+                continue
+            if "instagram.com" in dom and name == "sessionid":
+                out["ig"] = True
+            elif "facebook.com" in dom and name in {"c_user", "xs"}:
+                out["fb"] = True
+            elif ("youtube.com" in dom or "google.com" in dom) and name in {"LOGIN_INFO", "SAPISID", "__Secure-3PSID"}:
+                out["yt"] = True
+            elif "snapchat.com" in dom and name in {"__Host-sc-a-session", "sc-a-session", "sc-a-nonce", "sc_at", "session"}:
+                out["snap"] = True
+    except Exception:
+        pass
+    return out
+
+
+def _get_cookie_header_for(domain_suffix: str) -> str:
+    if not COOKIES_FILE.is_file():
+        return ""
+    key = domain_suffix.lstrip(".").lower()
+    pairs: list[str] = []
+    try:
+        for line in COOKIES_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 7:
+                continue
+            d = parts[0].lstrip(".").lower()
+            if d == key or d.endswith("." + key):
+                pairs.append(f"{parts[5]}={parts[6]}")
+    except Exception:
+        pass
+    return "; ".join(pairs)
+
+
+def _country_flag(cc: str) -> str:
+    code = (cc or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        return "🌐"
+    return chr(0x1F1E6 + ord(code[0]) - ord("A")) + chr(0x1F1E6 + ord(code[1]) - ord("A"))
 
 
 def _detect_platform(url: str) -> Optional[str]:
@@ -292,7 +421,7 @@ def _validate_media_url(raw_url: str) -> tuple[str, str]:
     if host not in ALL_ALLOWED_HOSTS:
         raise HTTPException(
             status_code=400,
-            detail="Supported links: YouTube, Instagram, Facebook, X (Twitter), and Spotify.",
+            detail="Supported links: YouTube, Instagram, Facebook, X (Twitter), Spotify, Snapchat, and TikTok.",
         )
     platform = _detect_platform(url) or "youtube"
     # Normalize fxtwitter/vxtwitter to x.com for yt-dlp
@@ -540,6 +669,10 @@ def _base_ydl_opts(platform: str = "youtube") -> dict[str, Any]:
         node_path = _find_binary("node")
         if node_path:
             opts["js_runtimes"] = {"node": {"path": node_path}}
+    if platform in {"snapchat", "tiktok"}:
+        px = _get_active_proxy()
+        if px:
+            opts["proxy"] = px
     _apply_cookies_ydl(opts, platform)
     return opts
 
@@ -1966,11 +2099,538 @@ def _fetch_facebook_post_html(url: str) -> Optional[dict[str, Any]]:
     }
 
 
+def _probe_head_size(url: str, headers: dict[str, str], timeout: float = 6.0) -> int:
+    proxies = _build_requests_proxies(url)
+    try:
+        r = requests.head(url, headers=headers, proxies=proxies, allow_redirects=True, timeout=timeout)
+        cl = int(r.headers.get("Content-Length") or 0)
+        if r.status_code < 400 and cl > 0:
+            return cl
+    except Exception:
+        pass
+    try:
+        rh = dict(headers)
+        rh["Range"] = "bytes=0-0"
+        with requests.get(url, headers=rh, proxies=proxies, stream=True, allow_redirects=True, timeout=timeout) as r:
+            cr = r.headers.get("Content-Range", "")
+            if "/" in cr:
+                tot = cr.rsplit("/", 1)[-1].strip()
+                if tot.isdigit():
+                    return int(tot)
+            cl = int(r.headers.get("Content-Length") or 0)
+            if r.status_code in (200, 206) and cl > 0:
+                return cl
+    except Exception:
+        pass
+    return 0
+
+
+def _unwrap_snap_cdn(raw: str) -> str:
+    import base64
+    m = re.search(r"/aps/bolt_web/([A-Za-z0-9+/=_-]{16,})", raw)
+    if not m:
+        return raw
+    b64 = m.group(1).replace("-", "+").replace("_", "/")
+    b64 += "=" * ((4 - len(b64) % 4) % 4)
+    try:
+        decoded = base64.b64decode(b64).decode("utf-8", errors="ignore")
+        if decoded.startswith("http"):
+            return decoded
+    except Exception:
+        pass
+    return raw
+
+
+def _snap_id_from_url(u: str) -> Optional[str]:
+    m = re.search(r"sc-cdn\.net/[^/]+/([A-Za-z0-9_-]{12,})\.(?:27|256|1023|1034)\.", u)
+    return m.group(1) if m else None
+
+
+def _extract_snapchat(raw_url: str) -> dict[str, Any]:
+    clean_url = raw_url.strip().split("#", 1)[0]
+    sc_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 13; SM-A127F) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+    }
+    ck = _get_cookie_header_for("snapchat.com")
+    if ck:
+        sc_headers["Cookie"] = ck
+    proxies = _build_requests_proxies(clean_url, force=True)
+
+    def _fetch_html(target: str) -> tuple[int, str, str]:
+        try:
+            r = requests.get(target, headers=sc_headers, proxies=proxies, allow_redirects=True, timeout=14)
+            return r.status_code, r.url, r.text or ""
+        except Exception as exc:
+            _append_log("Snapchat", f"Fetch error: {exc}")
+            return 0, target, ""
+
+    status, final_url, html = _fetch_html(clean_url)
+    spot_m = re.search(r"snapchat\.com/(?:@[^/]+/)?spotlight/([A-Za-z0-9_-]{12,})", clean_url, re.IGNORECASE)
+    if spot_m and (status in (0, 404) or "sc-cdn.net" not in html):
+        sid = spot_m.group(1)
+        es, eu, eh = _fetch_html(f"https://www.snapchat.com/spotlight/{sid}/embed")
+        if es == 200 and "sc-cdn.net" in eh:
+            status, final_url, html = es, eu, eh
+        elif "sorry, this content is not available" in eh.lower():
+            raise RuntimeError(
+                "Snapchat does not expose this Spotlight on the web (\"This content is not available\"). "
+                "Some Spotlights are app-only or deleted."
+            )
+
+    if status in (0, 400, 403, 429):
+        reason = f"HTTP {status}" if status > 0 else "blocked / timed out"
+        raise RuntimeError(
+            f"Snapchat could not be reached on this network ({reason}). "
+            "Connect a VPN (click the VPN button beside Settings) or add a proxy in Custom Proxy Profiles, then retry."
+        )
+    if status == 404:
+        raise RuntimeError(
+            "This Snapchat link returned HTTP 404 — it has expired, was deleted, or is restricted to the official Snapchat app."
+        )
+
+    unesc = (
+        html.replace("\\/", "/")
+        .replace("\\u002F", "/")
+        .replace("\\u002f", "/")
+        .replace("\\u0026", "&")
+        .replace("&amp;", "&")
+    )
+    all_cdn = re.findall(r"https?://(?:bolt-gcdn|cf-st)\.sc-cdn\.net/[^\s\"'<>\\]+", unesc)
+    # Map .256 thumbnail base prefixes -> universal zero-watermark rule (.1034 lives on exact same host+bucket as .256!)
+    thumb_bases: dict[str, str] = {}
+    raw_videos: dict[str, str] = {}
+    raw_photos: dict[str, str] = {}
+    for raw_u in all_cdn:
+        u = _unwrap_snap_cdn(raw_u)
+        lu = u.lower()
+        sid = _snap_id_from_url(u)
+        if not sid:
+            continue
+        if ".256.irzxsoy" in lu:
+            base_prefix = u.split(".256.", 1)[0]
+            thumb_bases[sid] = base_prefix
+        elif ".1034.irzxsoy" in lu:
+            raw_videos[sid] = u
+        elif ".27.irzxsoy" in lu and sid not in raw_videos:
+            raw_videos[sid] = u
+        elif ".1023.irzxsoy" in lu:
+            raw_photos[sid] = u
+
+    # Apply universal clean URL upgrade rule: replace .27 with .1034 on thumbnail bucket (or cf-st /d/)
+    story_items: list[dict[str, Any]] = []
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+    raw_title = re.sub(r"\s*\|\s*Snapchat.*$", "", (title_m.group(1) if title_m else "Snapchat Snap"), flags=re.IGNORECASE).strip()
+    raw_title = _clean_media_title(raw_title or "Snapchat Snap", "snapchat")
+
+    dl_headers = {"User-Agent": BROWSER_UA, "Referer": "https://www.snapchat.com/"}
+    for sid, vurl in list(raw_videos.items())[:25]:
+        best_url = vurl
+        best_size = 0
+        if ".27." in vurl.lower():
+            candidates: list[str] = []
+            tb = thumb_bases.get(sid)
+            if tb:
+                candidates.append(f"{tb}.1034.IRZXSOY")
+            candidates.append(f"https://cf-st.sc-cdn.net/d/{sid}.1034.IRZXSOY")
+            for cand in candidates:
+                csz = _probe_head_size(cand, dl_headers)
+                if csz > 20_000:
+                    best_url = cand
+                    best_size = csz
+                    break
+        if best_size <= 0:
+            best_size = _probe_head_size(best_url, dl_headers)
+        thumb_u = f"{thumb_bases[sid]}.256.IRZXSOY" if sid in thumb_bases else f"https://cf-st.sc-cdn.net/d/{sid}.256.IRZXSOY"
+        story_items.append({
+            "index": len(story_items) + 1,
+            "is_video": True,
+            "url": best_url,
+            "preview_url": _proxy_media(best_url),
+            "thumbnail": _proxy_thumb(thumb_u),
+            "width": 0,
+            "height": 0,
+            "duration": 0,
+            "filesize": best_size,
+            "exact_size": best_size > 0,
+            "ext": "mp4",
+            "vcodec": "avc1",
+            "acodec": "mp4a",
+        })
+
+    for sid, purl in list(raw_photos.items())[:25]:
+        psz = _probe_head_size(purl, dl_headers)
+        story_items.append({
+            "index": len(story_items) + 1,
+            "is_video": False,
+            "url": purl,
+            "preview_url": None,
+            "thumbnail": _proxy_thumb(purl),
+            "width": 0,
+            "height": 0,
+            "duration": 0,
+            "filesize": psz,
+            "exact_size": psz > 0,
+            "ext": "jpg",
+            "vcodec": "none",
+            "acodec": "none",
+        })
+
+    if not story_items:
+        # Fallback to yt-dlp (with proxy) before giving up
+        import yt_dlp
+        opts = _base_ydl_opts("snapchat")
+        opts["skip_download"] = True
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(clean_url, download=False)
+            if info and info.get("formats"):
+                aq, rf = _build_formats_list(info["formats"])
+                dur, rf = _enrich_sizes_and_duration(info["formats"], rf, info.get("duration"), "snapchat")
+                return {
+                    "url": raw_url,
+                    "platform": "snapchat",
+                    "media_type": "video",
+                    "title": _clean_media_title(info.get("title"), "snapchat"),
+                    "channel": info.get("uploader") or "Snapchat",
+                    "duration": dur,
+                    "thumbnail": _proxy_thumb(info.get("thumbnail")),
+                    "has_videos": True,
+                    "has_photos": False,
+                    "available_qualities": aq,
+                    "formats": rf,
+                    "items": [],
+                    "story_items": [],
+                    "preview_video_url": _proxy_media(info["formats"][-1].get("url")),
+                    "preview_qualities": _build_preview_qualities(info["formats"], info),
+                    "chapters": [],
+                    "resolved_sizes": {},
+                }
+        except Exception:
+            pass
+        raise RuntimeError(
+            "Snapchat could not return media for this link. Connect a VPN (click VPN beside Settings) "
+            "or add a proxy in Custom Proxy Profiles. Note: expired/app-only snaps cannot be fetched via web."
+        )
+
+    first = story_items[0]
+    formats = [
+        {
+            "format_id": f"story-{si['index']}",
+            "ext": si["ext"],
+            "kind": "video+audio" if si["is_video"] else "photo",
+            "width": si["width"],
+            "height": si["height"],
+            "fps": 0,
+            "vcodec": si["vcodec"],
+            "acodec": si["acodec"],
+            "protocol": "https",
+            "tbr": 0,
+            "filesize": si["filesize"],
+            "exact_size": si["exact_size"],
+            "url": si["url"],
+            "note": f"Story {si['index']}/{len(story_items)} · {'Clean MP4' if si['is_video'] else 'Original Photo'}",
+        }
+        for si in story_items
+    ]
+    photos = [
+        {"index": i + 1, "url": si["url"], "thumbnail": si["thumbnail"], "ext": "jpg", "filesize": si["filesize"], "exact_size": si["exact_size"], "width": 0, "height": 0}
+        for i, si in enumerate(s for s in story_items if not s["is_video"])
+    ]
+    return {
+        "url": raw_url,
+        "platform": "snapchat",
+        "media_type": "carousel" if len(story_items) > 1 else ("video" if first["is_video"] else "photo"),
+        "title": f"{raw_title} ({len(story_items)} items)" if len(story_items) > 1 else raw_title,
+        "channel": "Snapchat",
+        "duration": first["duration"],
+        "thumbnail": first["thumbnail"],
+        "has_videos": any(s["is_video"] for s in story_items),
+        "has_photos": any(not s["is_video"] for s in story_items),
+        "available_qualities": [],
+        "formats": formats,
+        "items": photos,
+        "story_items": story_items,
+        "preview_video_url": first["preview_url"] if first["is_video"] else None,
+        "preview_qualities": [],
+        "chapters": [],
+        "resolved_sizes": {},
+    }
+
+
+def _extract_tiktok(raw_url: str) -> dict[str, Any]:
+    target = raw_url.strip()
+    proxies = _build_requests_proxies(target, force=True)
+    headers = {"User-Agent": BROWSER_UA, "Referer": "https://www.tiktok.com/"}
+
+    if any(k in target.lower() for k in ("vm.tiktok.com", "vt.tiktok.com", "/t/")):
+        try:
+            rr = requests.get(target, headers=headers, proxies=proxies, allow_redirects=True, timeout=8)
+            target = rr.url.split("?", 1)[0]
+        except Exception:
+            pass
+
+    data = None
+    try:
+        api = f"https://www.tikwm.com/api/?url={quote(target, safe='')}&hd=1"
+        r = requests.get(api, headers=headers, proxies=proxies, timeout=12)
+        if r.status_code == 200 and r.text.lstrip().startswith("{"):
+            js = r.json()
+            if js.get("code") == 0 and isinstance(js.get("data"), dict):
+                data = js["data"]
+    except Exception as exc:
+        _append_log("TikTok", f"tikwm API error: {exc}")
+
+    if data:
+        def _abs(u: str) -> str:
+            u = str(u or "").strip()
+            if not u:
+                return ""
+            if u.startswith("http"):
+                return u
+            if u.startswith("//"):
+                return "https:" + u
+            if u.startswith("/"):
+                return "https://www.tikwm.com" + u
+            return u
+
+        author_obj = data.get("author") or {}
+        author = str(author_obj.get("nickname") or author_obj.get("unique_id") or "TikTok").strip()
+        title = _clean_media_title(str(data.get("title") or f"TikTok by {author}"), "tiktok")
+        dur = float(data.get("duration") or 0)
+        cover = _abs(data.get("origin_cover") or data.get("cover"))
+        images = [_abs(x) for x in (data.get("images") or []) if _abs(x).startswith("http")]
+        hd_url = _abs(data.get("hdplay"))
+        sd_url = _abs(data.get("play"))
+        hd_size = int(data.get("hd_size") or 0)
+        sd_size = int(data.get("size") or 0)
+        music_url = _abs(data.get("music"))
+
+        formats: list[dict[str, Any]] = []
+        if not images:
+            if hd_url:
+                formats.append({
+                    "format_id": "tt-hd", "ext": "mp4", "kind": "video+audio",
+                    "width": 1080, "height": 1920, "fps": 30, "vcodec": "avc1", "acodec": "mp4a",
+                    "protocol": "https", "tbr": round((hd_size * 8) / (dur * 1000), 1) if hd_size and dur else 0,
+                    "filesize": hd_size, "exact_size": hd_size > 0, "url": hd_url, "note": "HD · No Watermark",
+                })
+            if sd_url and sd_url != hd_url:
+                formats.append({
+                    "format_id": "tt-sd", "ext": "mp4", "kind": "video+audio",
+                    "width": 720, "height": 1280, "fps": 30, "vcodec": "avc1", "acodec": "mp4a",
+                    "protocol": "https", "tbr": round((sd_size * 8) / (dur * 1000), 1) if sd_size and dur else 0,
+                    "filesize": sd_size, "exact_size": sd_size > 0, "url": sd_url, "note": "SD · No Watermark",
+                })
+        if music_url:
+            msz = _probe_head_size(music_url, headers)
+            formats.append({
+                "format_id": "tt-audio", "ext": "mp3", "kind": "audio",
+                "width": 0, "height": 0, "fps": 0, "vcodec": "none", "acodec": "mp3",
+                "protocol": "https", "tbr": 128, "filesize": msz, "exact_size": msz > 0, "url": music_url, "note": "Original Audio",
+            })
+
+        photos = []
+        for idx, iu in enumerate(images[:35], 1):
+            isz = _probe_head_size(iu, headers)
+            photos.append({
+                "index": idx, "url": iu, "thumbnail": _proxy_thumb(iu),
+                "ext": "jpg", "filesize": isz, "exact_size": isz > 0, "width": 0, "height": 0,
+            })
+
+        best_vid = next((f["url"] for f in formats if f["kind"] == "video+audio"), None)
+        return {
+            "url": raw_url,
+            "platform": "tiktok",
+            "media_type": "carousel" if len(photos) > 1 else ("photo" if photos else "video"),
+            "title": title,
+            "channel": author,
+            "duration": dur,
+            "thumbnail": _proxy_thumb(cover or (photos[0]["url"] if photos else None)),
+            "has_videos": bool(best_vid),
+            "has_photos": bool(photos),
+            "available_qualities": [1080] if hd_url and not images else ([720] if sd_url and not images else []),
+            "formats": formats,
+            "items": photos,
+            "story_items": [],
+            "preview_video_url": _proxy_media(best_vid) if best_vid else None,
+            "preview_qualities": [],
+            "chapters": [],
+            "resolved_sizes": {},
+        }
+
+    # Fallback to yt-dlp (with proxy) before surfacing clear VPN guidance
+    import yt_dlp
+    opts = _base_ydl_opts("tiktok")
+    opts["skip_download"] = True
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=False)
+        if info and info.get("formats"):
+            aq, rf = _build_formats_list(info["formats"])
+            dur, rf = _enrich_sizes_and_duration(info["formats"], rf, info.get("duration"), "tiktok")
+            return {
+                "url": raw_url,
+                "platform": "tiktok",
+                "media_type": "video",
+                "title": _clean_media_title(info.get("title"), "tiktok"),
+                "channel": info.get("uploader") or "TikTok",
+                "duration": dur,
+                "thumbnail": _proxy_thumb(info.get("thumbnail")),
+                "has_videos": True,
+                "has_photos": False,
+                "available_qualities": aq,
+                "formats": rf,
+                "items": [],
+                "story_items": [],
+                "preview_video_url": _proxy_media(info["formats"][-1].get("url")),
+                "preview_qualities": _build_preview_qualities(info["formats"], info),
+                "chapters": [],
+                "resolved_sizes": {},
+            }
+    except Exception as exc:
+        _append_log("TikTok", f"yt-dlp fallback error: {exc}")
+
+    raise RuntimeError(
+        "TikTok is blocked or unreachable on this network. Connect a VPN to a TikTok-allowed country "
+        "(click the VPN button beside Settings) or add a proxy in Custom Proxy Profiles, then retry."
+    )
+
+
+def _extract_facebook_stories(raw_url: str) -> dict[str, Any]:
+    target = raw_url.strip().split("#", 1)[0]
+    fb_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 13; SM-A127F) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.facebook.com/",
+    }
+    ck = _get_cookie_header_for("facebook.com")
+    if ck:
+        fb_headers["Cookie"] = ck
+    logged_in = _cookie_platforms_status().get("fb", False)
+
+    try:
+        r = requests.get(target, headers=fb_headers, allow_redirects=True, timeout=14)
+        html = r.text or ""
+        target = r.url or target
+    except Exception:
+        html = ""
+
+    def _clean_u(s: str) -> str:
+        return s.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&").replace("\\u0025", "%").strip()
+
+    vids: dict[str, str] = {}
+    for m in re.finditer(r'"(?:browser_native_hd_url|playable_url_quality_hd|hd_src(?:_no_ratelimit)?)"\s*:\s*"(https?:[^"]+)"', html):
+        u = _clean_u(m.group(1))
+        key = u.split("?", 1)[0].rsplit("/", 1)[-1][:64]
+        vids[key] = u
+    for m in re.finditer(r'"(?:browser_native_sd_url|playable_url|sd_src(?:_no_ratelimit)?)"\s*:\s*"(https?:[^"]+)"', html):
+        u = _clean_u(m.group(1))
+        key = u.split("?", 1)[0].rsplit("/", 1)[-1][:64]
+        vids.setdefault(key, u)
+
+    photos: list[str] = []
+    seen_pk: set[str] = set()
+    for m in re.finditer(r'"(?:uri|url)"\s*:\s*"(https?:\\?/\\?/scontent[^"]+)"', html):
+        u = _clean_u(m.group(1))
+        lu = u.lower()
+        if any(x in lu for x in (".mp4", "emoji", "/rsrc.php", "static.xx.fbcdn")):
+            continue
+        if re.search(r"[sp](?:32|36|40|48|50|60|64|72|80|96|100|120)x(?:32|36|40|48|50|60|64|72|80|96|100|120)", lu):
+            continue
+        pk = u.split("?", 1)[0].rsplit("/", 1)[-1][:64]
+        if pk not in seen_pk:
+            seen_pk.add(pk)
+            photos.append(u)
+
+    story_items: list[dict[str, Any]] = []
+    for u in list(vids.values())[:25]:
+        sz = _probe_head_size(u, fb_headers)
+        story_items.append({
+            "index": len(story_items) + 1, "is_video": True, "url": u,
+            "preview_url": _proxy_media(u), "thumbnail": _proxy_thumb(photos[0]) if photos else None,
+            "width": 0, "height": 0, "duration": 0, "filesize": sz, "exact_size": sz > 0,
+            "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a",
+        })
+    for u in photos[:20]:
+        sz = _probe_head_size(u, fb_headers)
+        if not vids or sz >= 40_000:
+            story_items.append({
+                "index": len(story_items) + 1, "is_video": False, "url": u,
+                "preview_url": None, "thumbnail": _proxy_thumb(u),
+                "width": 0, "height": 0, "duration": 0, "filesize": sz, "exact_size": sz > 0,
+                "ext": "jpg", "vcodec": "none", "acodec": "none",
+            })
+
+    if not story_items:
+        if not logged_in:
+            raise RuntimeError(
+                "Facebook Stories require login. Open Cookies / Settings → upload a cookies.txt exported from Facebook, then retry."
+            )
+        raise RuntimeError(
+            "No active Facebook Stories found for this link. The story may have expired (24h limit) or isn't visible to this account."
+        )
+
+    first = story_items[0]
+    formats = [
+        {
+            "format_id": f"story-{si['index']}", "ext": si["ext"],
+            "kind": "video+audio" if si["is_video"] else "photo",
+            "width": 0, "height": 0, "fps": 0, "vcodec": si["vcodec"], "acodec": si["acodec"],
+            "protocol": "https", "tbr": 0, "filesize": si["filesize"], "exact_size": si["exact_size"],
+            "url": si["url"], "note": f"Story {si['index']}/{len(story_items)} · {'Original MP4' if si['is_video'] else 'Original Photo'}",
+        }
+        for si in story_items
+    ]
+    photo_list = [
+        {"index": i + 1, "url": si["url"], "thumbnail": si["thumbnail"], "ext": "jpg", "filesize": si["filesize"], "exact_size": si["exact_size"], "width": 0, "height": 0}
+        for i, si in enumerate(s for s in story_items if not s["is_video"])
+    ]
+    return {
+        "url": raw_url,
+        "platform": "facebook",
+        "media_type": "carousel" if len(story_items) > 1 else ("video" if first["is_video"] else "photo"),
+        "title": f"Facebook Story ({len(story_items)} items)" if len(story_items) > 1 else "Facebook Story",
+        "channel": "Facebook",
+        "duration": 0,
+        "thumbnail": first["thumbnail"],
+        "has_videos": any(s["is_video"] for s in story_items),
+        "has_photos": any(not s["is_video"] for s in story_items),
+        "available_qualities": [],
+        "formats": formats,
+        "items": photo_list,
+        "story_items": story_items,
+        "preview_video_url": first["preview_url"] if first["is_video"] else None,
+        "preview_qualities": [],
+        "chapters": [],
+        "resolved_sizes": {},
+    }
+
+
 def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
     import yt_dlp
 
     if platform == "spotify":
         return _fetch_spotify_track(url)
+
+    if platform == "snapchat":
+        return _extract_snapchat(url)
+
+    if platform == "tiktok":
+        return _extract_tiktok(url)
+
+    if platform == "facebook" and ("/stories/" in url.lower() or "/share/s/" in url.lower()):
+        return _extract_facebook_stories(url)
 
     if platform == "youtube" and _is_youtube_post_url(url):
         return _fetch_youtube_post(url)
@@ -2410,11 +3070,12 @@ class DownloadRequest(BaseModel):
     compatible_mp4: bool = False
     gif_fps: int = Field(default=12, ge=5, le=24)
     gif_width: int = Field(default=640, ge=240, le=1280)
-    # Photo & Spotify options
+    # Photo, Direct & Spotify options
     title_hint: Optional[str] = None
     duration_hint: Optional[float] = None
     selected_format_id: Optional[str] = None
     matched_url: Optional[str] = None
+    direct_url: Optional[str] = None
     spotify_meta: Optional[dict[str, Any]] = None
     photo_items: list[PhotoItemInput] = Field(default_factory=list)
     photo_quality: int = Field(default=92, ge=50, le=100)
@@ -2674,9 +3335,97 @@ def _photo_download_worker(job: DownloadJob, req: DownloadRequest, platform: str
         shutil.rmtree(job_dir, ignore_errors=True)
 
 
+def _direct_download_worker(job: DownloadJob, req: DownloadRequest, platform: str) -> None:
+    """Streams direct clean CDN files (Snapchat .1034/.1023, TikTok HD no-watermark, FB Stories)."""
+    job_dir = TEMP_DIR / job.id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    target_url = str(req.direct_url or "").strip()
+    try:
+        if not target_url.startswith("http") or not _is_allowed_media_cdn(target_url):
+            raise RuntimeError("Invalid or unsupported direct download URL.")
+        ext = (req.output_format or "mp4").lower().lstrip(".")
+        if ext not in {"mp4", "jpg", "jpeg", "png", "webp", "mp3", "m4a", "webm"}:
+            ext = "mp4"
+        stem = _sanitize_filename(req.title_hint or f"{platform}_media")
+        if "by clipfetch" not in stem.lower():
+            stem = f"{stem} By ClipFetch"
+        out_name = f"{stem}.{ext}"
+        out_path = READY_DIR / f"{job.id}_{out_name}"
+        job.title = req.title_hint or stem
+        job.output_ext = ext
+        job.status = "downloading"
+        job.stage_label = "Downloading original file..."
+        _emit(job, force=True)
+
+        referer = "https://www.snapchat.com/" if platform == "snapchat" else (
+            "https://www.tiktok.com/" if platform == "tiktok" else (
+                "https://www.facebook.com/" if platform == "facebook" else ""
+            )
+        )
+        hdrs = {"User-Agent": BROWSER_UA}
+        if referer:
+            hdrs["Referer"] = referer
+        ck = _get_cookie_header_for(f"{platform}.com")
+        if ck:
+            hdrs["Cookie"] = ck
+        proxies = _build_requests_proxies(target_url)
+
+        t0 = time.time()
+        done = 0
+        with requests.get(target_url, headers=hdrs, proxies=proxies, stream=True, allow_redirects=True, timeout=30) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("Content-Length") or 0)
+            job.total_bytes = total if total > 0 else None
+            with open(out_path, "wb") as f:
+                for chunk in r.iter_content(chunk_size=262144):
+                    if job.cancel_event.is_set():
+                        raise RuntimeError("Cancelled by user.")
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    done += len(chunk)
+                    job.downloaded_bytes = done
+                    elapsed = max(0.15, time.time() - t0)
+                    spd = done / elapsed
+                    job.speed = f"{spd / (1024 * 1024):.2f} MB/s" if spd >= 1048576 else f"{spd / 1024:.0f} KB/s"
+                    if total > 0:
+                        job.percent = min(99.0, (done / total) * 100.0)
+                        rem = max(0, total - done)
+                        job.eta = f"{int(rem / spd)}s" if spd > 0 else None
+                    _emit(job)
+
+        fsize = out_path.stat().st_size if out_path.exists() else 0
+        if fsize <= 0:
+            raise RuntimeError("Downloaded file was empty.")
+        job.file_path = str(out_path)
+        job.filename = out_name
+        job.file_size = fsize
+        job.download_url = f"/api/jobs/{job.id}/file"
+        job.percent = 100.0
+        job.status = "done"
+        job.stage_label = "Ready"
+        _append_log("DL", f"SAVED direct: {out_name} ({fsize} bytes)")
+        _emit(job, force=True)
+    except Exception as exc:
+        if job.cancel_event.is_set():
+            job.status = "cancelled"
+            job.stage_label = "Cancelled"
+        else:
+            job.status = "error"
+            job.error = str(exc)
+            job.stage_label = "Failed"
+            _append_log("DL_ERR", str(exc))
+        _emit(job, force=True)
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
 def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, start_sec: Optional[float], end_sec: Optional[float]) -> None:
     if req.mode == "photo":
         _photo_download_worker(job, req, platform)
+        return
+    if req.direct_url and start_sec is None and end_sec is None:
+        _direct_download_worker(job, req, platform)
         return
 
     import yt_dlp
@@ -3172,6 +3921,7 @@ async def health() -> dict[str, Any]:
 
     return {
         "status": "ok",
+        "app_version": APP_VERSION,
         "yt_dlp_version": yt_dlp.version.__version__,
         "gallery_dl": has_gdl,
         "ffmpeg": bool(ffmpeg),
@@ -3182,6 +3932,7 @@ async def health() -> dict[str, Any]:
         "direct_download": True,
         "cookie_mode": _load_cookie_mode(),
         "has_cookie_file": COOKIES_FILE.is_file(),
+        "active_proxy": _get_active_proxy(),
     }
 
 
@@ -3194,6 +3945,7 @@ async def proxy_thumb(url: str = Query(...)) -> Response:
             requests.get,
             url,
             headers={"User-Agent": BROWSER_UA},
+            proxies=_build_requests_proxies(url),
             timeout=12,
         )
         r.raise_for_status()
@@ -3220,6 +3972,10 @@ async def proxy_media(request: Request, url: str = Query(...)) -> StreamingRespo
         referer = "https://x.com/"
     elif "googlevideo" in host:
         referer = "https://www.youtube.com/"
+    elif "sc-cdn.net" in host or "snapchat.com" in host:
+        referer = "https://www.snapchat.com/"
+    elif "tiktok" in host or "tikwm.com" in host:
+        referer = "https://www.tiktok.com/"
 
     req_headers: dict[str, str] = {"User-Agent": BROWSER_UA}
     if referer:
@@ -3229,7 +3985,7 @@ async def proxy_media(request: Request, url: str = Query(...)) -> StreamingRespo
         req_headers["Range"] = range_header
 
     try:
-        upstream = requests.get(url, headers=req_headers, stream=True, timeout=20)
+        upstream = requests.get(url, headers=req_headers, proxies=_build_requests_proxies(url), stream=True, timeout=20)
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Could not stream preview video.") from exc
 
@@ -3265,7 +4021,176 @@ async def cookies_status() -> dict[str, Any]:
         "mode": _load_cookie_mode(),
         "has_file": COOKIES_FILE.is_file(),
         "file_size": COOKIES_FILE.stat().st_size if COOKIES_FILE.is_file() else 0,
+        "platforms": _cookie_platforms_status(),
     }
+
+
+@app.get("/api/network/status")
+async def network_status() -> dict[str, Any]:
+    active_proxy = _get_active_proxy()
+    def _lookup() -> dict[str, Any]:
+        try:
+            r = requests.get(
+                "https://ipwho.is/",
+                headers={"User-Agent": BROWSER_UA},
+                proxies=_build_requests_proxies("https://ipwho.is/", force=True),
+                timeout=7,
+            )
+            data = r.json()
+            if data.get("success"):
+                cc = str(data.get("country_code") or "")
+                return {
+                    "ok": True,
+                    "ip": str(data.get("ip") or ""),
+                    "country": str(data.get("country") or ""),
+                    "country_code": cc,
+                    "flag": _country_flag(cc),
+                    "city": str(data.get("city") or ""),
+                    "isp": str((data.get("connection") or {}).get("isp") or ""),
+                    "active_proxy": active_proxy,
+                }
+        except Exception:
+            pass
+        return {"ok": False, "active_proxy": active_proxy}
+    return await asyncio.to_thread(_lookup)
+
+
+@app.get("/api/network/test-sites")
+async def network_test_sites() -> dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    sites = [
+        ("YouTube", "https://www.youtube.com/"),
+        ("Instagram", "https://www.instagram.com/"),
+        ("Facebook", "https://www.facebook.com/"),
+        ("X / Twitter", "https://x.com/"),
+        ("Spotify", "https://open.spotify.com/"),
+        ("Snapchat", "https://www.snapchat.com/"),
+        ("TikTok", "https://www.tiktok.com/"),
+    ]
+    nav_headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 13; SM-A127F) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+    }
+
+    def _probe(item: tuple[str, str]) -> dict[str, Any]:
+        name, target = item
+        t0 = time.time()
+        try:
+            px = _build_requests_proxies(target, force=(name in {"Snapchat", "TikTok"}))
+            r = requests.get(target, headers=nav_headers, proxies=px, allow_redirects=True, timeout=6)
+            return {
+                "name": name,
+                "status": r.status_code,
+                "ms": int((time.time() - t0) * 1000),
+                "ok": 200 <= r.status_code < 400,
+                "blocked": r.status_code in (400, 403, 429),
+            }
+        except Exception:
+            return {"name": name, "status": -1, "ms": int((time.time() - t0) * 1000), "ok": False, "blocked": False}
+
+    def _run_all() -> list[dict[str, Any]]:
+        with ThreadPoolExecutor(max_workers=7) as pool:
+            return list(pool.map(_probe, sites))
+
+    results = await asyncio.to_thread(_run_all)
+    return {"results": results, "ok_count": sum(1 for x in results if x["ok"]), "total": len(results)}
+
+
+@app.get("/api/network/proxies")
+async def get_proxies() -> dict[str, Any]:
+    return {"active_proxy": _get_active_proxy(), "profiles": _load_proxy_profiles()}
+
+
+@app.post("/api/network/proxies")
+async def add_proxy(payload: dict[str, Any]) -> dict[str, Any]:
+    label = str(payload.get("label") or "").strip()
+    url = str(payload.get("url") or "").strip()
+    if not label or not url:
+        raise HTTPException(status_code=400, detail="Enter both a label/country and proxy URL.")
+    if not re.match(r"^(https?|socks5h?|socks4)://", url, re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="Proxy URL must start with http://, https://, or socks5://")
+    profiles = _load_proxy_profiles()
+    profiles.append({"label": label, "url": url})
+    _save_proxy_profiles(profiles)
+    _set_active_proxy(url)
+    return {"ok": True, "active_proxy": url, "profiles": profiles}
+
+
+@app.post("/api/network/proxy-active")
+async def set_proxy_active(payload: dict[str, Any]) -> dict[str, Any]:
+    url = str(payload.get("url") or "").strip()
+    if url and not re.match(r"^(https?|socks5h?|socks4)://", url, re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="Proxy URL must start with http://, https://, or socks5://")
+    _set_active_proxy(url)
+    return {"ok": True, "active_proxy": url}
+
+
+@app.delete("/api/network/proxies")
+async def delete_proxy(index: int = Query(..., ge=0)) -> dict[str, Any]:
+    profiles = _load_proxy_profiles()
+    if 0 <= index < len(profiles):
+        removed = profiles.pop(index)
+        _save_proxy_profiles(profiles)
+        if _get_active_proxy() == removed["url"]:
+            _set_active_proxy("")
+    return {"ok": True, "active_proxy": _get_active_proxy(), "profiles": profiles}
+
+
+def _semver_tuple(v: str) -> tuple[int, ...]:
+    clean = str(v or "").strip().lstrip("vV").split("-", 1)[0]
+    nums = [int(x) for x in clean.split(".") if x.isdigit()]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+@app.get("/api/app-update")
+async def check_app_update() -> dict[str, Any]:
+    def _check() -> dict[str, Any]:
+        try:
+            r = requests.get(
+                "https://api.github.com/repos/Parthsharma321/ClipFetch/releases/latest",
+                headers={"User-Agent": f"ClipFetch-PC/{APP_VERSION}", "Accept": "application/vnd.github+json"},
+                timeout=9,
+            )
+            if r.status_code != 200:
+                return {"ok": False, "current_version": APP_VERSION, "error": f"GitHub returned HTTP {r.status_code}"}
+            data = r.json()
+            tag = str(data.get("tag_name") or "").strip()
+            latest = tag.lstrip("vV")
+            has_update = bool(latest) and _semver_tuple(latest) > _semver_tuple(APP_VERSION)
+            asset_url = ""
+            asset_name = ""
+            asset_size = 0
+            assets = data.get("assets") or []
+            # Prefer Windows installer (.exe Setup), fallback to portable ClipFetch.exe
+            exe_assets = [a for a in assets if str(a.get("name") or "").lower().endswith(".exe")]
+            chosen = next((a for a in exe_assets if "setup" in str(a.get("name") or "").lower()), None) or (exe_assets[0] if exe_assets else None)
+            if chosen:
+                asset_url = str(chosen.get("browser_download_url") or "")
+                asset_name = str(chosen.get("name") or "")
+                asset_size = int(chosen.get("size") or 0)
+            return {
+                "ok": True,
+                "current_version": APP_VERSION,
+                "latest_version": latest or APP_VERSION,
+                "has_update": has_update,
+                "release_notes": str(data.get("body") or "Bug fixes and improvements.").strip()[:1200],
+                "html_url": str(data.get("html_url") or "https://github.com/Parthsharma321/ClipFetch/releases/latest"),
+                "asset_url": asset_url,
+                "asset_name": asset_name,
+                "asset_size": asset_size,
+            }
+        except Exception as exc:
+            return {"ok": False, "current_version": APP_VERSION, "error": str(exc)}
+    return await asyncio.to_thread(_check)
 
 
 @app.post("/api/cookies")

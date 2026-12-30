@@ -2,7 +2,7 @@
 ; Developer: Parth Sharma | MIT License (c) 2026
 
 #define MyAppName "ClipFetch"
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Parth Sharma"
 #define MyAppURL "https://github.com/Parthsharma321/ClipFetch"
 #define MyAppExeName "ClipFetch.exe"
@@ -66,7 +66,7 @@ Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "INFO_AFTER.txt"; DestDir: "{app}"; DestName: "QuickStart.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; Comment: "Download videos, audio, reels & photos from YT, IG, FB, X & Spotify"
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; Comment: "Download videos, stories, audio & photos from YT, IG, FB, X, Spotify, Snapchat & TikTok"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\favicon.ico"; Tasks: desktopicon; Comment: "ClipFetch Media Downloader"
 
 [Run]

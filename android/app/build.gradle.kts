@@ -11,8 +11,8 @@ android {
         applicationId = "com.parthsharma.clipfetch"
         minSdk = 24
         targetSdk = 35
-        versionCode = 28
-        versionName = "3.6.5"
+        versionCode = 55
+        versionName = "4.0.3"
 
         buildConfigField("String", "APP_AUTHOR", "\"Parth Sharma\"")
         buildConfigField("String", "APP_LICENSE", "\"MIT License © 2026 Parth Sharma\"")

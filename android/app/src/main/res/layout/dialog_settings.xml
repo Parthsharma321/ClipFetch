@@ -225,6 +225,178 @@
                     app:strokeColor="@color/cf_border" />
             </LinearLayout>
 
+            <!-- Accounts & Cookies (IG Stories + YT Bot Bypass) -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_marginTop="16dp"
+                android:layout_marginBottom="6dp"
+                android:text="ACCOUNTS &amp; COOKIES"
+                android:textColor="@color/cf_text_muted"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:id="@+id/setTxtAccountStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Instagram: Not signed in · YouTube: Not signed in"
+                    android:textColor="@color/cf_text_soft"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Sign in privately on-device for Instagram Stories, Facebook Stories, YouTube bot checks, or web-accessible Snapchat snaps. (Friends-only encrypted snaps are blocked outside the official Snapchat app.)"
+                    android:textColor="@color/cf_text_muted"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnLoginIg"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:backgroundTint="#E1306C"
+                    android:text="Sign in to Instagram (Stories)"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnLoginFb"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#1877F2"
+                    android:text="Sign in to Facebook (Stories)"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnLoginYt"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#FF4747"
+                    android:text="Sign in to YouTube (Fix Bot Check)"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnLoginSnap"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#FEF9C3"
+                    android:text="Sign in to Snapchat (Web Stories)"
+                    android:textAllCaps="false"
+                    android:textColor="#111827"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="#EAB308"
+                    app:strokeWidth="1dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnClearCookies"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Clear Saved Logins &amp; Cookies"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cf_text"
+                    android:textSize="12sp"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="@color/cf_border" />
+            </LinearLayout>
+
+            <!-- Network / VPN & Proxy (Snapchat fallback) -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_marginTop="16dp"
+                android:layout_marginBottom="6dp"
+                android:text="NETWORK &amp; VPN (SNAPCHAT)"
+                android:textColor="@color/cf_text_muted"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Some ISPs (like Jio) block snapchat.com with HTTP 400. Open your device VPN quickly, or enter your own HTTP/SOCKS5 proxy below (leave empty for direct connection)."
+                    android:textColor="@color/cf_text_soft"
+                    android:textSize="11.5sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnOpenVpn"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:text="Open VPN &amp; Country Control"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cf_text"
+                    android:textSize="12.5sp"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="@color/cf_border" />
+
+                <EditText
+                    android:id="@+id/setInputProxy"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_input"
+                    android:hint="Optional proxy (e.g. socks5://127.0.0.1:1080)"
+                    android:inputType="textUri"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:singleLine="true"
+                    android:textColor="@color/cf_text"
+                    android:textColorHint="@color/cf_text_muted"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnSaveProxy"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Save Proxy Setting"
+                    android:textAllCaps="false"
+                    android:textColor="@color/cf_text"
+                    android:textSize="12sp"
+                    app:cornerRadius="10dp"
+                    app:strokeColor="@color/cf_border" />
+            </LinearLayout>
+
             <!-- Diagnostics & Engine -->
             <TextView
                 android:layout_width="wrap_content"
@@ -312,7 +484,7 @@
                             android:id="@+id/setTxtVersion"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="ClipFetch v3.3.0"
+                            android:text="ClipFetch v4.0.3"
                             android:textColor="@color/cf_text"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -335,11 +507,24 @@
                     android:textSize="12sp" />
 
                 <com.google.android.material.button.MaterialButton
+                    android:id="@+id/setBtnCheckAppUpdate"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:backgroundTint="#2563EB"
+                    android:text="Check for App Update"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="10dp" />
+
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/setBtnLicense"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton"
                     android:layout_width="match_parent"
                     android:layout_height="40dp"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="8dp"
                     android:text="View MIT License &amp; Details"
                     android:textAllCaps="false"
                     android:textColor="@color/cf_text"
