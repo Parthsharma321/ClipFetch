@@ -54,7 +54,7 @@ AUTH_DIR.mkdir(parents=True, exist_ok=True)
 
 READY_FILE_TTL_SECONDS = 300  # auto-clean temp files after 5 minutes if never fetched
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 PLATFORM_HOSTS: dict[str, set[str]] = {
     "youtube": {
@@ -4156,37 +4156,71 @@ async def check_app_update() -> dict[str, Any]:
     def _check() -> dict[str, Any]:
         try:
             r = requests.get(
-                "https://api.github.com/repos/Parthsharma321/ClipFetch/releases/latest",
+                "https://api.github.com/repos/Parthsharma321/ClipFetch/releases?per_page=15",
                 headers={"User-Agent": f"ClipFetch-PC/{APP_VERSION}", "Accept": "application/vnd.github+json"},
                 timeout=9,
             )
             if r.status_code != 200:
                 return {"ok": False, "current_version": APP_VERSION, "error": f"GitHub returned HTTP {r.status_code}"}
-            data = r.json()
-            tag = str(data.get("tag_name") or "").strip()
-            latest = tag.lstrip("vV")
-            has_update = bool(latest) and _semver_tuple(latest) > _semver_tuple(APP_VERSION)
-            asset_url = ""
-            asset_name = ""
-            asset_size = 0
-            assets = data.get("assets") or []
-            # Prefer Windows installer (.exe Setup), fallback to portable ClipFetch.exe
-            exe_assets = [a for a in assets if str(a.get("name") or "").lower().endswith(".exe")]
-            chosen = next((a for a in exe_assets if "setup" in str(a.get("name") or "").lower()), None) or (exe_assets[0] if exe_assets else None)
-            if chosen:
-                asset_url = str(chosen.get("browser_download_url") or "")
-                asset_name = str(chosen.get("name") or "")
-                asset_size = int(chosen.get("size") or 0)
+            releases = r.json()
+            if not isinstance(releases, list):
+                releases = []
+
+            best: Optional[tuple[tuple[int, ...], str, str, str, str, str, int]] = None
+            for rel in releases:
+                if rel.get("draft") or rel.get("prerelease"):
+                    continue
+                tag = str(rel.get("tag_name") or "").strip()
+                assets = rel.get("assets") or []
+                exe_assets = [a for a in assets if str(a.get("name") or "").lower().endswith(".exe")]
+
+                # Match PC version from either a `pc-vX.Y.Z` tag OR a versioned `ClipFetch-Setup-vX.Y.Z.exe` asset.
+                # Never compare PC version against Android-only tags (e.g. v3.6.5)!
+                pc_ver = ""
+                chosen = None
+                if tag.lower().startswith("pc-v") or tag.lower().startswith("pc/v"):
+                    pc_ver = re.sub(r"^pc[-/]v", "", tag, flags=re.IGNORECASE).strip()
+                    chosen = next((a for a in exe_assets if "setup" in str(a.get("name") or "").lower()), None) or (exe_assets[0] if exe_assets else None)
+                else:
+                    for a in exe_assets:
+                        aname = str(a.get("name") or "")
+                        m = re.search(r"ClipFetch-Setup-v(\d+\.\d+(?:\.\d+)?)\.exe$", aname, re.IGNORECASE)
+                        if m:
+                            pc_ver = m.group(1)
+                            chosen = a
+                            break
+
+                if not pc_ver:
+                    continue
+                sv = _semver_tuple(pc_ver)
+                if best is None or sv > best[0]:
+                    best = (
+                        sv,
+                        pc_ver,
+                        str(rel.get("body") or "Bug fixes and improvements.").strip()[:1200],
+                        str(rel.get("html_url") or "https://github.com/Parthsharma321/ClipFetch/releases"),
+                        str(chosen.get("browser_download_url") or "") if chosen else "",
+                        str(chosen.get("name") or "") if chosen else "",
+                        int(chosen.get("size") or 0) if chosen else 0,
+                    )
+
+            if best is None or best[0] <= _semver_tuple(APP_VERSION):
+                return {
+                    "ok": True,
+                    "current_version": APP_VERSION,
+                    "latest_version": best[1] if best else APP_VERSION,
+                    "has_update": False,
+                }
             return {
                 "ok": True,
                 "current_version": APP_VERSION,
-                "latest_version": latest or APP_VERSION,
-                "has_update": has_update,
-                "release_notes": str(data.get("body") or "Bug fixes and improvements.").strip()[:1200],
-                "html_url": str(data.get("html_url") or "https://github.com/Parthsharma321/ClipFetch/releases/latest"),
-                "asset_url": asset_url,
-                "asset_name": asset_name,
-                "asset_size": asset_size,
+                "latest_version": best[1],
+                "has_update": True,
+                "release_notes": best[2],
+                "html_url": best[3],
+                "asset_url": best[4],
+                "asset_name": best[5],
+                "asset_size": best[6],
             }
         except Exception as exc:
             return {"ok": False, "current_version": APP_VERSION, "error": str(exc)}

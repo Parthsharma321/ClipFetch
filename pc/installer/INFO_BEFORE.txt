@@ -1,4 +1,4 @@
-ClipFetch v3.0.0 — Multi-Platform Media Downloader
+ClipFetch v3.0.1 — Multi-Platform Media Downloader
 Developed by Parth Sharma  |  MIT License (c) 2026
 ============================================================
 

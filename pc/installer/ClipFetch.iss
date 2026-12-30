@@ -2,7 +2,7 @@
 ; Developer: Parth Sharma | MIT License (c) 2026
 
 #define MyAppName "ClipFetch"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.0.1"
 #define MyAppPublisher "Parth Sharma"
 #define MyAppURL "https://github.com/Parthsharma321/ClipFetch"
 #define MyAppExeName "ClipFetch.exe"

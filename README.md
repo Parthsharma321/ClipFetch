@@ -6,7 +6,7 @@
 
 Download videos, audio, songs, stories, reels, shorts, and photo carousels from **YouTube, Instagram, Facebook, X (Twitter), Spotify, Snapchat, and TikTok** in any format with timestamp trimming, chapters, live previews, in-player quality switching, VPN/proxy control, built-in updater, and exact file sizes.
 
-![PC](https://img.shields.io/badge/PC%20Desktop-v3.0.0-0078D4?style=for-the-badge&logo=windows&logoColor=white)
+![PC](https://img.shields.io/badge/PC%20Desktop-v3.0.1-0078D4?style=for-the-badge&logo=windows&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-v4.0.3-FF4747?style=for-the-badge&logo=android&logoColor=white)
 ![Web](https://img.shields.io/badge/Web%20Engine-FastAPI%20%2B%20yt--dlp-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)
@@ -33,7 +33,7 @@ Precompiled builds are organized into separate folders directly in `main`:
 
 | Platform | Folder | Build File | Size | Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.0.0.exe`](./builds/pc/ClipFetch-Setup-v3.0.0.exe) | `35.57 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
+| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.0.1.exe`](./builds/pc/ClipFetch-Setup-v3.0.1.exe) | `35.57 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
 | **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.95 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
 | **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-arm64-v8a-release.apk) | `59.60 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
 | **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-armeabi-v7a-release.apk) | `53.26 MB` | For older 32-bit Android devices |
