@@ -6,8 +6,8 @@
 
 Download videos, audio, songs, stories, reels, shorts, and photo carousels from **YouTube, Instagram, Facebook, X (Twitter), Spotify, Snapchat, and TikTok** in any format with timestamp trimming, chapters, live previews, in-player quality switching, VPN/proxy control, built-in updater, and exact file sizes.
 
-![PC](https://img.shields.io/badge/PC%20Desktop-v3.0.1-0078D4?style=for-the-badge&logo=windows&logoColor=white)
-![Android](https://img.shields.io/badge/Android-v4.0.3-FF4747?style=for-the-badge&logo=android&logoColor=white)
+![PC](https://img.shields.io/badge/PC%20Desktop-v3.1.1-0078D4?style=for-the-badge&logo=windows&logoColor=white)
+![Android](https://img.shields.io/badge/Android-v4.1.1-FF4747?style=for-the-badge&logo=android&logoColor=white)
 ![Web](https://img.shields.io/badge/Web%20Engine-FastAPI%20%2B%20yt--dlp-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)
 
@@ -33,10 +33,10 @@ Precompiled builds are organized into separate folders directly in `main`:
 
 | Platform | Folder | Build File | Size | Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.0.1.exe`](./builds/pc/ClipFetch-Setup-v3.0.1.exe) | `35.57 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
-| **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.95 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
-| **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-arm64-v8a-release.apk) | `59.60 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
-| **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.0.3-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v4.0.3-app-armeabi-v7a-release.apk) | `53.26 MB` | For older 32-bit Android devices |
+| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.1.1.exe`](./builds/pc/ClipFetch-Setup-v3.1.1.exe) | `35.58 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
+| **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.96 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
+| **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.1.1-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v4.1.1-app-arm64-v8a-release.apk) | `59.61 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
+| **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.1.1-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v4.1.1-app-armeabi-v7a-release.apk) | `53.27 MB` | For older 32-bit Android devices |
 
 ---
 
@@ -57,7 +57,7 @@ ClipFetch/
 ├── pc/                        # Windows/Linux desktop build & Inno Setup installer source files
 │   ├── desktop.py             # Native pywebview launcher (free port + CREATE_NO_WINDOW patch)
 │   ├── ClipFetch.spec         # PyInstaller single-file GUI bundle config (console=False)
-│   ├── version_info.txt       # Windows EXE metadata (Parth Sharma, v2.1.0.0, MIT License)
+│   ├── version_info.txt       # Windows EXE metadata (Parth Sharma, v3.1.1.0, MIT License)
 │   └── installer/             # Inno Setup 6 wizard script, info pages & custom BMP banners
 │       ├── ClipFetch.iss
 │       ├── INFO_BEFORE.txt
@@ -65,11 +65,11 @@ ClipFetch/
 │       ├── wizard-banner.bmp
 │       └── wizard-small.bmp
 │
-├── android/                   # 100% standalone offline Android Kotlin app (v3.6.5)
+├── android/                   # 100% standalone offline Android Kotlin app (v4.1.1)
 │   └── app/src/main/          # Activities, MediaExtractors, FastDownloader, FastFFmpeg, layouts & themes
 │
 ├── builds/                    # Ready-to-download compiled binaries
-│   ├── pc/                    # ClipFetch-Setup-v2.1.0.exe, ClipFetch.exe & SHA-256 README
+│   ├── pc/                    # ClipFetch-Setup-v3.1.1.exe, ClipFetch.exe & SHA-256 README
 │   └── android/               # arm64-v8a & armeabi-v7a release APKs & README
 │
 ├── .github/workflows/         # GitHub Actions build workflows (updated for web/ & pc/)
@@ -117,7 +117,7 @@ flowchart LR
     API --> STREAM["Direct Device Stream<br/>(... By ClipFetch.<ext>)"]
 ```
 
-### Key PC `v2.1.0` Capabilities
+### Key PC `v3.1.1` Capabilities
 - **Exact File Sizes Everywhere:** `HEAD` + `GET Range: bytes=0-0` probing (up to 16 streams) mirrored directly into `yt-dlp`'s selector resolver across YouTube, Instagram, Facebook, X/Twitter, carousels, and Spotify source audio (`m4a`/`opus`).
 - **In-Player Quality Switcher:** Translucent quality button + dropdown inside the video preview player for all platforms, supporting both muxed streams and adaptive HD/4K video paired with a synced hidden `<audio>` track.
 - **Branded Windows Installer (`Inno Setup 6`):** Custom dark `ClipFetch v2.1.0` banners, full Welcome / Information / License / Quick-Start pages, clean upgrade-in-place `AppId`, and registration inside **Windows Settings → Apps → Installed apps**.
@@ -170,11 +170,13 @@ Everything built across both **PC / Web** and **Android**, recorded in exact chr
 | **PC `v1.6`** | Trimmed video animation stuck at `12%` then kept spinning after download finished | Indeterminate/stale progress state from FFmpeg trim wasn't parsed in real time | Added real FFmpeg trim progress parsing + top-right **Refresh** button; packaged standalone Windows GUI `.exe` via **PyInstaller + pywebview** with **Parth Sharma / MIT License** metadata |
 | **PC `v1.7`** | Clicking any button flashed a PowerShell window for 1–2ms; downloads kept a console popup open | Child `subprocess.Popen` calls (`ffmpeg`, `ffprobe`, `deno`) inherited visible Windows console flags | Monkey-patched `subprocess.Popen.__init__` in `desktop.py` with `CREATE_NO_WINDOW` and `SW_HIDE`, plus safe file-backed `stdout`/`stderr` redirect for `uvicorn` |
 | **PC `v2.0.0`** | Spotify downloaded the wrong song while preview played the right one; PC lacked mobile features & proper Windows installer | Single loose `ytsearch` picked covers/remixes; portable `.exe` didn't register in **Installed apps** | Upgraded Spotify matcher (`ytsearch8` × 3 queries, strict title token overlap, artist match & bad-term penalties + `Source match:` readout); ported mobile parity (**Settings**, `Light \| Dark` pill, **Downloads** queue, `AUTO CUT`, `H:M:S` `Pick` modal, YT description chapters, IG `/share/` `Googlebot/2.1`, multi-select delete); added **Inno Setup 6** installer |
-| **PC `v2.1.0`** *(Current)* | Inaccurate sizes on IG/FB/X/Spotify; no quality selector inside PC video preview; sparse 2nd installer window; cluttered repo root | `_head_content_length` lacked `Range` fallback & capped probing at 4 streams; `_compute_resolved_sizes` read stale `yt-dlp` estimates; Inno Setup jumped straight to License; mixed root files | Added `GET Range: bytes=0-0` fallback, probed up to 16 streams + mirrored exact sizes across YT/IG/FB/X/carousels/**Spotify**; added translucent in-player quality picker + synced `<audio>` for adaptive HD/4K; added branded **Inno Setup** banners, **Welcome**, **InfoBefore**, **License** & **InfoAfter** Quick Start; reorganized repo cleanly into [`web/`](./web/), [`pc/`](./pc/), [`android/`](./android/), and [`builds/`](./builds/) |
+| **PC `v2.1.0`** | Inaccurate sizes on IG/FB/X/Spotify; no quality selector inside PC video preview; sparse 2nd installer window; cluttered repo root | `_head_content_length` lacked `Range` fallback & capped probing at 4 streams; `_compute_resolved_sizes` read stale `yt-dlp` estimates; Inno Setup jumped straight to License; mixed root files | Added `GET Range: bytes=0-0` fallback, probed up to 16 streams + mirrored exact sizes across YT/IG/FB/X/carousels/**Spotify**; added translucent in-player quality picker + synced `<audio>` for adaptive HD/4K; added branded **Inno Setup** banners, **Welcome**, **InfoBefore**, **License** & **InfoAfter** Quick Start; reorganized repo cleanly into [`web/`](./web/), [`pc/`](./pc/), [`android/`](./android/), and [`builds/`](./builds/) |
+| **PC `v3.0.0–v3.0.1`** | False `"v3.0.0 → v3.6.5"` update popup on PC; Settings & VPN modals not scrollable / clipped | `/api/app-update` matched Android release tags; `.modal-card` lacked max-height scroll | Scoped PC updater strictly to `pc-v*` tags / `ClipFetch-Setup-vX.Y.Z.exe` assets; fixed `.modal-backdrop` + `.modal-card` flex scrolling; added full Android `v4.0.3` parity (Snapchat, TikTok, FB Stories, VPN/proxy profiles, unified Raw Formats) |
+| **PC `v3.1.0–v3.1.1`** *(Current)* | IG/FB carousels dropped photos or silent-video URLs; carousel `yt-dlp` fallback crashed on photo slides; Snapchat stories out of order | `_build_formats_list()` omitted `"url"`; carousel fallback ran without `playlist_items`; Snapchat HTML wasn't sorted by `timestampInSec` | Preserved every photo & video in post order with FFmpeg `audio_url` muxing & `item_index` / `playlist_items`; populated `"url"` in `_build_formats_list()`; marked silent clips `acodec: "none"` (`MP4 (No audio)`); sorted Snapchat 24h `snapList` oldest → newest with age labels |
 
 ---
 
-### Part B — Standalone Android App (`v1.0` → `v3.6.5`)
+### Part B — Standalone Android App (`v1.0` → `v4.1.1`)
 
 | Version | Problem Faced | Root Cause | Fix Applied |
 | :--- | :--- | :--- | :--- |
@@ -194,7 +196,8 @@ Everything built across both **PC / Web** and **Android**, recorded in exact chr
 | **`v3.6.4`** | VLC displayed `"unknown"` / code name; `Open with` hid `Just once` & `Always`; ugly emoji Spotify play button | Opaque `FileProvider` URI without `MediaStore` lookup; `Intent.createChooser()` strips `Just once`/`Always`; Unicode `"▶"`/`"⏸"` `TextView` | Resolved real **`MediaStore` URI** + `EXTRA_TITLE`/`title` extras; launched `Intent.ACTION_VIEW` directly for native **`Just once` / `Always`** sheet; redesigned Spotify button as `ImageButton` with gradient green ripple circle (`bg_sp_play_circle.xml`) & vector `ic_play`/`ic_pause` |
 | **`v3.6.5`** | Recent Downloads Select bar & dots stayed dark in Light; white `spControls` inside dark Spotify card; blank 2–3s dark screen before splash | Un-themed `historySelectBar` & hardcoded `#12151C` dots; `spControls` reused Light `bg_input`; `ic_splash_blank` showed blank OS rectangle on dark-mode phones | Re-skinned `historySelectBar` & replaced dots with `p.surface` + soft rings; created dedicated dark-glass `bg_sp_controls.xml`; restored `@mipmap/ic_launcher_round` in `values-v31`/`values-night-v31` with `splashScreen.setOnExitAnimationListener { it.remove() }` for instant `t = 0ms` logo handoff |
 | **`v3.7.0–v3.9.3`** | Missing IG Stories, Snapchat watermarks/photos/wrong snap, TikTok support, Android 15 edge-to-edge overlap, notification actions & YT mid-download 403s | Shared Story ID prefix; `.27` watermarked bucket; missing `.1023` photos; missing window insets | Added multi-story carousel, universal **thumbnail-bucket `.1034.IRZXSOY` zero-watermark rule**, `.1023.IRZXSOY` photo stories, Snapchat & TikTok support, `applyEdgeToEdgeInsets()`, upgraded notification bar (`Pause`/`Resume` + `Cancel` + actual size summary), and in-app VPN Control |
-| **`v4.0.0–v4.0.3` / PC `v3.0.0`** *(Current)* | Stale media after error, missing FB Stories, no built-in updater, mixed stories missing from Raw Formats, YT 720p cap & 8–10% restart, `snapchat://` WebView hijack | Stale UI state on catch; `IOS` client capped YT at 720p & threw 403 in `FastDownloader`; unblocked `snapchat://` redirects | Auto-clear media on error; **Facebook Stories + Login**; **`Raw Formats` shows all story videos & photos** (`Photo` chip); **`VPN` button beside Settings** + **Custom Proxy Profiles (Snapchat & TikTok)**; **built-in GitHub Releases App Updater**; YT routed cleanly through `yt-dlp (visionos)` (full `1440p`/`4K`, zero restart); blocked `snapchat://` redirects + `450 KB` profile scan |
+| **`v4.0.0–v4.0.3` / PC `v3.0.0`** | Stale media after error, missing FB Stories, no built-in updater, mixed stories missing from Raw Formats, YT 720p cap & 8–10% restart, `snapchat://` WebView hijack | Stale UI state on catch; `IOS` client capped YT at 720p & threw 403 in `FastDownloader`; unblocked `snapchat://` redirects | Auto-clear media on error; **Facebook Stories + Login**; **`Raw Formats` shows all story videos & photos** (`Photo` chip); **`VPN` button beside Settings** + **Custom Proxy Profiles (Snapchat & TikTok)**; **built-in GitHub Releases App Updater**; YT routed cleanly through `yt-dlp (visionos)` (full `1440p`/`4K`, zero restart); blocked `snapchat://` redirects + `450 KB` profile scan |
+| **`v4.1.0–v4.1.1`** *(Current)* | IG/FB mixed carousels dropped items or crashed on photo slides; silent carousel videos couldn't use fast download; Snapchat 24h stories unordered | `/p/` rewritten to `/reel/`; carousel fallback lacked `--playlist-items`; `vcodec: null` progressive MP4s filtered out; unsorted HTML snaps | Preserved full IG/FB mixed photo + video carousels with `video+audio` pairing, `storyItemIndex` + `--playlist-items <k>` + resolved `webpage_url`, honest **`MP4 (No audio)`** fast path for genuinely silent clips, progressive MP4 retention, and Snapchat 24h `snapList` sorted **oldest → newest** with relative age |
 
 ---
 
@@ -231,7 +234,7 @@ Tested live on a **Samsung Galaxy A12s (`SM-A127F`, Exynos 850, Android 13 / SDK
 
 # 3. Compile Windows Setup installer (requires Inno Setup 6)
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DSourceExe="..\..\dist\ClipFetch.exe" .\pc\installer\ClipFetch.iss
-# Output: dist\ClipFetch-Setup-v2.1.0.exe
+# Output: dist\ClipFetch-Setup-v3.1.1.exe
 ```
 
 ### Build Android APKs Locally (`android/`, JDK 17 + Android SDK 35 + Gradle 8.10.2)

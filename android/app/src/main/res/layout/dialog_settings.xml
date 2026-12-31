@@ -484,7 +484,7 @@
                             android:id="@+id/setTxtVersion"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="ClipFetch v4.0.3"
+                            android:text="ClipFetch v4.1.1"
                             android:textColor="@color/cf_text"
                             android:textSize="15sp"
                             android:textStyle="bold" />

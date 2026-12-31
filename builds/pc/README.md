@@ -1,4 +1,4 @@
-# ClipFetch — PC Builds (Windows `v3.0.1`)
+# ClipFetch — PC Builds (Windows `v3.1.1`)
 
 Standalone Windows desktop builds for **ClipFetch** packaged with **PyInstaller** + **pywebview** (Edge WebView2) and an **Inno Setup 6** installer that registers cleanly in **Windows Settings → Apps → Installed apps**.
 
@@ -6,24 +6,13 @@ Source & build scripts live in [`../../pc/`](../../pc/) (shared web backend & UI
 
 | File | Type | Size | Notes | SHA-256 |
 | :--- | :--- | :---: | :--- | :--- |
-| [`ClipFetch-Setup-v3.0.1.exe`](./ClipFetch-Setup-v3.0.1.exe) | **Windows Installer** *(Recommended)* | `35.57 MB` | Branded setup wizard with welcome/info pages, installs to Programs, appears in **Installed apps** with icon, publisher, version, Start Menu & Desktop shortcuts, and clean uninstaller | `47E33DA0DA2ABC291871AE4A62AAACD066037CAAEBE0A6DAFF3F97433D331702` |
-| [`ClipFetch.exe`](./ClipFetch.exe) | Portable `.exe` | `33.95 MB` | Run directly with no installation required (zero PowerShell / cmd popup flashes) | `11F2CBD6E84CF9D7ADCD3FD3FD029053B554D9D68334FA349EF386D65F15609D` |
+| [`ClipFetch-Setup-v3.1.1.exe`](./ClipFetch-Setup-v3.1.1.exe) | **Windows Installer** *(Recommended)* | `35.58 MB` | Branded setup wizard with welcome/info pages, installs to Programs, appears in **Installed apps** with icon, publisher, version, Start Menu & Desktop shortcuts, and clean uninstaller | `1B53658F97206410518937E659BC60AE7BB99E891D49AAE3E013A6263B543DA9` |
+| [`ClipFetch.exe`](./ClipFetch.exe) | Portable `.exe` | `33.96 MB` | Run directly with no installation required (zero PowerShell / cmd popup flashes) | `9ED84D18F8BFEB5E48E1E649D9D7131A9DFF9E1E17B50142DE9FFD60DE55E211` |
 
-## What's New in `v3.0.1`
-- **Fixed False Update Popup:** `/api/app-update` now compares PC strictly against `pc-v*` tags or versioned `ClipFetch-Setup-vX.Y.Z.exe` assets (never against Android-only tags like `v3.6.5`).
-- **Scrollable Modals:** Added `max-height: calc(100vh - 40px)`, `overflow-y: auto`, and sleek thin scrollbars to `.modal-card` / `.modal-backdrop` so **Settings** and **VPN & Network Control** fit cleanly and scroll smoothly on any screen height.
-
-## What's Included from `v3.0.0` (Full Android `v4.0.3` Feature Parity)
-- **Snapchat Support (Zero Watermark):** Spotlights, snaps & mixed **video+photo stories** (`.1034.IRZXSOY` clean MP4 + `.1023.IRZXSOY` photo stories + `/embed` fallback).
-- **TikTok Support (No Watermark):** HD/SD videos & multi-photo slideshows via `tikwm` + `yt-dlp` fallback.
-- **Instagram & Facebook Stories:** Cookie-authenticated story support with unified multi-select story carousel.
-- **VPN & Network Control Modal:** Top-bar **`VPN`** button beside `Settings` with live IP/country lookup (`ipwho.is`), **Test All 7 Sites**, and **Custom Proxy Profiles (Snapchat & TikTok)**.
-- **Raw Formats Upgrade:** Added **`Photo`** filter chip and lists **every video & photo** (`story-1`..`story-N`) for mixed stories.
-
-## How to Install (Recommended)
-1. Download [`ClipFetch-Setup-v3.0.1.exe`](./ClipFetch-Setup-v3.0.1.exe).
-2. Double-click to run the setup wizard (no admin password required for current-user install; choose **All users** if you want `Program Files\ClipFetch\`).
-3. ClipFetch appears in **Start Menu**, **Desktop** *(optional)*, and **Windows Settings → Apps → Installed apps** with a clean uninstaller.
-4. Windows SmartScreen may warn on first run because this open-source binary is unsigned — click **More info → Run anyway**.
+## What's New in `v3.1.1`
+- **Carousel Raw Format URLs Fix:** Added `"url"` inside `_build_formats_list()` so carousel `muxed`, `vid_only`, and `aud_only` raw format entries resolve valid direct download URLs.
+- **Carousel `playlist_items` Fix:** Added `item_index` to `DownloadRequest` and wired `noplaylist = False` + `playlist_items` in `_download_worker()` (both `info_opts` and `ydl_opts`) so individual Instagram/Facebook carousel slides download cleanly without crashing on photo slides.
+- **Honest Silent-Video Metadata:** Reports `has_audio` and `"acodec": "none"` on genuinely silent carousel videos and labels them **`MP4 (No audio)`** in the UI.
+- **Includes `v3.1.0` Improvements:** Full Instagram & Facebook mixed photo + video carousels with FFmpeg audio muxing (`audio_url`), plus Snapchat 24-hour stories sorted chronologically (`snapList` ascending by `timestampInSec`, oldest → newest) with interleaved fallback and relative age labels.
 
 **Developer:** Parth Sharma · **License:** MIT License (`© 2026 Parth Sharma`)

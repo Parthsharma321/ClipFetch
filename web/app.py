@@ -54,7 +54,7 @@ AUTH_DIR.mkdir(parents=True, exist_ok=True)
 
 READY_FILE_TTL_SECONDS = 300  # auto-clean temp files after 5 minutes if never fetched
 
-APP_VERSION = "3.0.1"
+APP_VERSION = "3.1.1"
 
 PLATFORM_HOSTS: dict[str, set[str]] = {
     "youtube": {
@@ -1128,6 +1128,7 @@ def _build_formats_list(formats_raw: list[dict[str, Any]]) -> tuple[list[int], l
                 "tbr": round(tbr, 1) if isinstance(tbr, (int, float)) else None,
                 "filesize": filesize,
                 "exact_size": bool(f.get("filesize")),
+                "url": f.get("url"),
                 "note": note,
             }
         )
@@ -2202,85 +2203,179 @@ def _extract_snapchat(raw_url: str) -> dict[str, Any]:
         .replace("\\u0026", "&")
         .replace("&amp;", "&")
     )
-    all_cdn = re.findall(r"https?://(?:bolt-gcdn|cf-st)\.sc-cdn\.net/[^\s\"'<>\\]+", unesc)
+
+    def _snap_val(obj: Any, key: str) -> str:
+        if not isinstance(obj, dict):
+            return ""
+        v = obj.get(key)
+        if isinstance(v, str):
+            return v
+        if isinstance(v, dict):
+            return str(v.get("value") or v.get("url") or "")
+        return ""
+
+    def _snap_ts(obj: dict[str, Any]) -> int:
+        raw = obj.get("timestampInSec") or obj.get("timestampMs") or obj.get("uploadTime")
+        if isinstance(raw, dict):
+            raw = raw.get("value")
+        try:
+            v = int(str(raw).strip())
+            return v // 1000 if v > 10_000_000_000 else v
+        except Exception:
+            return 0
+
+    def _walk_snap_lists(node: Any, out: list[dict[str, Any]]) -> None:
+        if isinstance(node, dict):
+            sl = node.get("snapList")
+            if isinstance(sl, list) and sl:
+                for so in sl:
+                    if not isinstance(so, dict):
+                        continue
+                    su = so.get("snapUrls")
+                    if not isinstance(su, dict):
+                        continue
+                    mu = _unwrap_snap_cdn(_snap_val(su, "mediaUrl"))
+                    if not mu.startswith("http"):
+                        continue
+                    pv = _unwrap_snap_cdn(_snap_val(su, "mediaPreviewUrl"))
+                    ml = mu.lower()
+                    is_photo = (
+                        ".1023.irzxsoy" in ml
+                        or "popularimagestory" in ml
+                        or (so.get("snapMediaType") == 0 and ".mp4" not in ml and ".1034." not in ml and ".27." not in ml)
+                    )
+                    sid = _snap_id_from_url(mu) or _snap_id_from_url(pv) or mu.split("?", 1)[0].rsplit("/", 1)[-1]
+                    dur_ms = int(so.get("durationMs") or 0)
+                    out.append({
+                        "sid": sid,
+                        "is_video": not is_photo,
+                        "media_url": mu,
+                        "thumb_url": pv,
+                        "duration": dur_ms // 1000 if dur_ms > 0 else 0,
+                        "timestamp_sec": _snap_ts(so),
+                    })
+            for val in node.values():
+                _walk_snap_lists(val, out)
+        elif isinstance(node, list):
+            for el in node:
+                _walk_snap_lists(el, out)
+
     # Map .256 thumbnail base prefixes -> universal zero-watermark rule (.1034 lives on exact same host+bucket as .256!)
+    all_cdn = re.findall(r"https?://(?:bolt-gcdn|cf-st)\.sc-cdn\.net/[^\s\"'<>\\]+", unesc)
     thumb_bases: dict[str, str] = {}
-    raw_videos: dict[str, str] = {}
-    raw_photos: dict[str, str] = {}
     for raw_u in all_cdn:
         u = _unwrap_snap_cdn(raw_u)
-        lu = u.lower()
-        sid = _snap_id_from_url(u)
-        if not sid:
-            continue
-        if ".256.irzxsoy" in lu:
-            base_prefix = u.split(".256.", 1)[0]
-            thumb_bases[sid] = base_prefix
-        elif ".1034.irzxsoy" in lu:
-            raw_videos[sid] = u
-        elif ".27.irzxsoy" in lu and sid not in raw_videos:
-            raw_videos[sid] = u
-        elif ".1023.irzxsoy" in lu:
-            raw_photos[sid] = u
+        if ".256.irzxsoy" in u.lower():
+            sid = _snap_id_from_url(u)
+            if sid:
+                thumb_bases[sid] = u.split(".256.", 1)[0]
 
-    # Apply universal clean URL upgrade rule: replace .27 with .1034 on thumbnail bucket (or cf-st /d/)
+    # Step 1: Parse structured `snapList` (preserves EXACT 24-hour serial order oldest -> newest!)
+    structured_entries: list[dict[str, Any]] = []
+    nd_m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.IGNORECASE | re.DOTALL)
+    if nd_m:
+        try:
+            _walk_snap_lists(json.loads(nd_m.group(1)), structured_entries)
+        except Exception:
+            pass
+
+    ordered_entries: list[dict[str, Any]] = []
+    if structured_entries:
+        seen_sids: set[str] = set()
+        deduped = []
+        for e in structured_entries:
+            if e["sid"] not in seen_sids:
+                seen_sids.add(e["sid"])
+                deduped.append(e)
+        now_s = int(time.time())
+        active_24h = [e for e in deduped if e["timestamp_sec"] > 0 and -3600 <= (now_s - e["timestamp_sec"]) <= 90000]
+        chosen = active_24h if active_24h else deduped
+        if any(e["timestamp_sec"] > 0 for e in chosen):
+            chosen.sort(key=lambda x: x["timestamp_sec"] if x["timestamp_sec"] > 0 else 10**18)
+        ordered_entries = chosen[:40]
+
+    # Step 2 (fallback): single document-order scan keeping photos & videos interleaved in EXACT appearance order!
+    if not ordered_entries:
+        seen_doc: dict[str, dict[str, Any]] = {}
+        for raw_u in all_cdn:
+            u = _unwrap_snap_cdn(raw_u)
+            lu = u.lower()
+            sid = _snap_id_from_url(u)
+            if not sid or ".256.irzxsoy" in lu:
+                continue
+            if ".1023.irzxsoy" in lu:
+                seen_doc.setdefault(sid, {"sid": sid, "is_video": False, "media_url": u.split("?", 1)[0], "thumb_url": u.split("?", 1)[0], "duration": 0, "timestamp_sec": 0})
+            elif ".1034.irzxsoy" in lu:
+                if sid in seen_doc:
+                    seen_doc[sid]["media_url"] = u
+                else:
+                    seen_doc[sid] = {"sid": sid, "is_video": True, "media_url": u, "thumb_url": "", "duration": 0, "timestamp_sec": 0}
+            elif ".27.irzxsoy" in lu:
+                seen_doc.setdefault(sid, {"sid": sid, "is_video": True, "media_url": u, "thumb_url": "", "duration": 0, "timestamp_sec": 0})
+        ordered_entries = list(seen_doc.values())[:40]
+
+    # Apply universal clean URL upgrade rule while preserving EXACT serial order!
     story_items: list[dict[str, Any]] = []
     title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
     raw_title = re.sub(r"\s*\|\s*Snapchat.*$", "", (title_m.group(1) if title_m else "Snapchat Snap"), flags=re.IGNORECASE).strip()
     raw_title = _clean_media_title(raw_title or "Snapchat Snap", "snapchat")
 
     dl_headers = {"User-Agent": BROWSER_UA, "Referer": "https://www.snapchat.com/"}
-    for sid, vurl in list(raw_videos.items())[:25]:
-        best_url = vurl
-        best_size = 0
-        if ".27." in vurl.lower():
-            candidates: list[str] = []
-            tb = thumb_bases.get(sid)
-            if tb:
-                candidates.append(f"{tb}.1034.IRZXSOY")
-            candidates.append(f"https://cf-st.sc-cdn.net/d/{sid}.1034.IRZXSOY")
-            for cand in candidates:
-                csz = _probe_head_size(cand, dl_headers)
-                if csz > 20_000:
-                    best_url = cand
-                    best_size = csz
-                    break
-        if best_size <= 0:
-            best_size = _probe_head_size(best_url, dl_headers)
-        thumb_u = f"{thumb_bases[sid]}.256.IRZXSOY" if sid in thumb_bases else f"https://cf-st.sc-cdn.net/d/{sid}.256.IRZXSOY"
-        story_items.append({
-            "index": len(story_items) + 1,
-            "is_video": True,
-            "url": best_url,
-            "preview_url": _proxy_media(best_url),
-            "thumbnail": _proxy_thumb(thumb_u),
-            "width": 0,
-            "height": 0,
-            "duration": 0,
-            "filesize": best_size,
-            "exact_size": best_size > 0,
-            "ext": "mp4",
-            "vcodec": "avc1",
-            "acodec": "mp4a",
-        })
-
-    for sid, purl in list(raw_photos.items())[:25]:
-        psz = _probe_head_size(purl, dl_headers)
-        story_items.append({
-            "index": len(story_items) + 1,
-            "is_video": False,
-            "url": purl,
-            "preview_url": None,
-            "thumbnail": _proxy_thumb(purl),
-            "width": 0,
-            "height": 0,
-            "duration": 0,
-            "filesize": psz,
-            "exact_size": psz > 0,
-            "ext": "jpg",
-            "vcodec": "none",
-            "acodec": "none",
-        })
+    for e in ordered_entries:
+        sid = e["sid"]
+        if e["is_video"]:
+            best_url = e["media_url"]
+            best_size = 0
+            if ".27." in best_url.lower():
+                candidates: list[str] = []
+                tb = thumb_bases.get(sid)
+                if tb:
+                    candidates.append(f"{tb}.1034.IRZXSOY")
+                candidates.append(f"https://cf-st.sc-cdn.net/d/{sid}.1034.IRZXSOY")
+                for cand in candidates:
+                    csz = _probe_head_size(cand, dl_headers)
+                    if csz > 10_000:
+                        best_url = cand
+                        best_size = csz
+                        break
+            if best_size <= 0:
+                best_size = _probe_head_size(best_url, dl_headers)
+            thumb_u = f"{thumb_bases[sid]}.256.IRZXSOY" if sid in thumb_bases else (e["thumb_url"] or f"https://cf-st.sc-cdn.net/d/{sid}.256.IRZXSOY")
+            story_items.append({
+                "index": len(story_items) + 1,
+                "is_video": True,
+                "url": best_url,
+                "preview_url": _proxy_media(best_url),
+                "thumbnail": _proxy_thumb(thumb_u),
+                "width": 0,
+                "height": 0,
+                "duration": e.get("duration") or 0,
+                "filesize": best_size,
+                "exact_size": best_size > 0,
+                "ext": "mp4",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "timestamp_sec": e.get("timestamp_sec") or 0,
+            })
+        else:
+            purl = e["media_url"].split("?", 1)[0]
+            psz = _probe_head_size(purl, dl_headers)
+            story_items.append({
+                "index": len(story_items) + 1,
+                "is_video": False,
+                "url": purl,
+                "preview_url": None,
+                "thumbnail": _proxy_thumb(purl),
+                "width": 0,
+                "height": 0,
+                "duration": 0,
+                "filesize": psz,
+                "exact_size": psz > 0,
+                "ext": "jpg",
+                "vcodec": "none",
+                "acodec": "none",
+                "timestamp_sec": e.get("timestamp_sec") or 0,
+            })
 
     if not story_items:
         # Fallback to yt-dlp (with proxy) before giving up
@@ -2702,47 +2797,148 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
             if not valid_entries:
                 info = None
             elif len(valid_entries) > 1 and platform != "youtube":
-                # Carousel post (e.g., Instagram/Facebook multi-item)
+                # Mixed Photo + Video Carousel post (Instagram / Facebook multi-item):
+                # Preserve ALL photos AND ALL videos in exact serial order, guarantee video+audio on every video,
+                # and list ALL proper raw formats across every item!
                 items: list[dict[str, Any]] = []
+                story_items: list[dict[str, Any]] = []
+                all_raw_formats: list[dict[str, Any]] = []
                 first_video_entry = None
                 for i, e in enumerate(valid_entries, start=1):
                     fmts = [f for f in (e.get("formats") or []) if f.get("url") or f.get("format_id")]
                     is_vid = bool(fmts) or bool(e.get("duration")) or ((e.get("ext") or "").lower() in {"mp4", "webm", "mov"})
                     if is_vid and not first_video_entry:
                         first_video_entry = e
+                    item_num = len(story_items) + 1
                     if is_vid:
-                        direct_url = e.get("url") or (fmts[-1].get("url") if fmts else "") or ""
+                        e_aq, e_rf = _build_formats_list(fmts)
+                        e_dur = float(e["duration"]) if e.get("duration") else None
+                        e_dur, e_rf = _enrich_sizes_and_duration(fmts, e_rf, e_dur, platform)
+                        # Guarantee video+audio: prefer muxed MP4; otherwise pair best video-only + best audio!
+                        muxed = [f for f in e_rf if f.get("kind") == "video+audio" and f.get("url")]
+                        vid_only = [f for f in e_rf if f.get("kind") == "video" and f.get("url")]
+                        aud_only = sorted([f for f in e_rf if f.get("kind") == "audio" and f.get("url")], key=lambda x: x.get("tbr") or 0, reverse=True)
+                        picked_v = (
+                            sorted(muxed, key=lambda x: (x.get("height") or 0, x.get("filesize") or 0, x.get("tbr") or 0), reverse=True)[0]
+                            if muxed else (
+                                sorted(vid_only, key=lambda x: (1 if str(x.get("vcodec") or "").startswith("avc") else 0, x.get("height") or 0, x.get("filesize") or 0), reverse=True)[0]
+                                if vid_only else None
+                            )
+                        )
+                        direct_url = (picked_v or {}).get("url") or e.get("url") or ""
+                        pair_audio_url = aud_only[0]["url"] if (picked_v and picked_v.get("kind") == "video" and aud_only) else None
                         thumb_url = _proxy_thumb(e.get("thumbnail") or _best_photo_url_from_entry(e))
+                        if not direct_url:
+                            continue
+                        tot_sz = int((picked_v or {}).get("filesize") or 0) + (int(aud_only[0].get("filesize") or 0) if pair_audio_url else 0)
+                        for ef in e_rf:
+                            ef_copy = dict(ef)
+                            ef_copy["format_id"] = f"item-{item_num}-{ef['format_id']}"
+                            ef_copy["note"] = f"Item {item_num}/{len(valid_entries)}"
+                            if ef.get("kind") == "video" and aud_only:
+                                ef_copy["audio_url"] = aud_only[0]["url"]
+                            all_raw_formats.append(ef_copy)
+                        items.append({
+                            "index": item_num,
+                            "type": "video",
+                            "url": direct_url,
+                            "audio_url": pair_audio_url,
+                            "thumbnail": thumb_url,
+                            "width": (picked_v or {}).get("width") or e.get("width"),
+                            "height": (picked_v or {}).get("height") or e.get("height"),
+                            "ext": ((picked_v or {}).get("ext") or "mp4").lower(),
+                            "duration": e_dur,
+                            "filesize": tot_sz or None,
+                        })
+                        story_items.append({
+                            "index": item_num,
+                            "is_video": True,
+                            "url": direct_url,
+                            "audio_url": pair_audio_url,
+                            "preview_url": _proxy_media(direct_url),
+                            "thumbnail": thumb_url,
+                            "width": (picked_v or {}).get("width") or e.get("width") or 0,
+                            "height": (picked_v or {}).get("height") or e.get("height") or 0,
+                            "duration": e_dur or 0,
+                            "filesize": tot_sz,
+                            "exact_size": tot_sz > 0,
+                            "ext": "mp4",
+                            "vcodec": (picked_v or {}).get("vcodec") or "avc1",
+                            "acodec": (aud_only[0].get("acodec") if pair_audio_url else (picked_v or {}).get("acodec")) or "none",
+                            "has_audio": bool(pair_audio_url or (picked_v or {}).get("kind") == "video+audio" or aud_only),
+                            "timestamp_sec": 0,
+                        })
                     else:
                         direct_url = _best_photo_url_from_entry(e) or ""
+                        if not direct_url:
+                            continue
                         thumb_url = _proxy_thumb(direct_url)
-                    if not direct_url:
-                        continue
-                    items.append(
-                        {
-                            "index": len(items) + 1,
-                            "type": "video" if is_vid else "photo",
+                        items.append({
+                            "index": item_num,
+                            "type": "photo",
                             "url": direct_url,
                             "thumbnail": thumb_url,
                             "width": e.get("width"),
                             "height": e.get("height"),
-                            "ext": (e.get("ext") or ("mp4" if is_vid else "jpg")).lower(),
-                            "duration": e.get("duration"),
+                            "ext": (e.get("ext") or "jpg").lower(),
+                            "duration": None,
                             "filesize": e.get("filesize") or e.get("filesize_approx"),
-                        }
-                    )
-                aq, rf = _build_formats_list(first_video_entry.get("formats", [])) if first_video_entry else ([], [])
+                        })
+                        all_raw_formats.append({
+                            "format_id": f"story-{item_num}",
+                            "ext": "jpg",
+                            "kind": "photo",
+                            "width": e.get("width") or 0,
+                            "height": e.get("height") or 0,
+                            "fps": 0,
+                            "vcodec": "none",
+                            "acodec": "none",
+                            "protocol": "https",
+                            "tbr": 0,
+                            "filesize": e.get("filesize") or e.get("filesize_approx") or 0,
+                            "exact_size": False,
+                            "url": direct_url,
+                            "note": f"Item {item_num}/{len(valid_entries)} · Original Photo",
+                        })
+                        story_items.append({
+                            "index": item_num,
+                            "is_video": False,
+                            "url": direct_url,
+                            "audio_url": None,
+                            "preview_url": None,
+                            "thumbnail": thumb_url,
+                            "width": e.get("width") or 0,
+                            "height": e.get("height") or 0,
+                            "duration": 0,
+                            "filesize": e.get("filesize") or e.get("filesize_approx") or 0,
+                            "exact_size": False,
+                            "ext": "jpg",
+                            "vcodec": "none",
+                            "acodec": "none",
+                            "timestamp_sec": 0,
+                        })
+                aq, rf_first = _build_formats_list(first_video_entry.get("formats", [])) if first_video_entry else ([], [])
                 dur = float(first_video_entry["duration"]) if (first_video_entry and first_video_entry.get("duration")) else None
                 if first_video_entry:
-                    dur, rf = _enrich_sizes_and_duration(first_video_entry.get("formats", []), rf, dur, platform)
+                    dur, rf_first = _enrich_sizes_and_duration(first_video_entry.get("formats", []), rf_first, dur, platform)
                 items = _enrich_photo_sizes(items, platform)
+                # Sync probed photo sizes back to story_items & all_raw_formats
+                size_by_url = {it["url"]: (it.get("filesize") or 0) for it in items}
+                for si in story_items:
+                    if not si["is_video"] and size_by_url.get(si["url"], 0) > 0:
+                        si["filesize"] = size_by_url[si["url"]]
+                        si["exact_size"] = True
+                for rf_row in all_raw_formats:
+                    if rf_row.get("kind") == "photo" and size_by_url.get(rf_row.get("url"), 0) > 0:
+                        rf_row["filesize"] = size_by_url[rf_row["url"]]
+                        rf_row["exact_size"] = True
                 preview_video_url = _pick_preview_video_url(first_video_entry.get("formats", []), first_video_entry) if first_video_entry else None
                 preview_qualities = _build_preview_qualities(first_video_entry.get("formats", []), first_video_entry) if first_video_entry else []
                 resolved_sizes_car: dict[str, dict[str, Any]] = {}
                 if first_video_entry and first_video_entry.get("formats"):
                     try:
                         with yt_dlp.YoutubeDL(_base_ydl_opts(platform)) as ydl_sel:
-                            resolved_sizes_car = _compute_resolved_sizes(ydl_sel, first_video_entry["formats"], aq, dur, platform, rf)
+                            resolved_sizes_car = _compute_resolved_sizes(ydl_sel, first_video_entry["formats"], aq, dur, platform, rf_first)
                     except Exception:
                         resolved_sizes_car = {}
                 thumb = _proxy_thumb(info.get("thumbnail") or (items[0]["thumbnail"] if items else None))
@@ -2762,9 +2958,10 @@ def _extract_info_sync(url: str, platform: str) -> dict[str, Any]:
                     "upload_date": info.get("upload_date"),
                     "available_qualities": aq,
                     "chapters": [],
-                    "formats": rf,
+                    "formats": all_raw_formats or rf_first,
                     "resolved_sizes": resolved_sizes_car,
                     "items": items,
+                    "story_items": story_items,
                     "has_photos": any(it["type"] == "photo" for it in items),
                     "has_videos": any(it["type"] == "video" for it in items),
                     "preview_video_url": preview_video_url,
@@ -3076,6 +3273,8 @@ class DownloadRequest(BaseModel):
     selected_format_id: Optional[str] = None
     matched_url: Optional[str] = None
     direct_url: Optional[str] = None
+    audio_url: Optional[str] = None
+    item_index: Optional[int] = None
     spotify_meta: Optional[dict[str, Any]] = None
     photo_items: list[PhotoItemInput] = Field(default_factory=list)
     photo_quality: int = Field(default=92, ge=50, le=100)
@@ -3372,11 +3571,13 @@ def _direct_download_worker(job: DownloadJob, req: DownloadRequest, platform: st
 
         t0 = time.time()
         done = 0
+        has_separate_audio = bool(req.audio_url and req.audio_url.startswith("http") and _is_allowed_media_cdn(req.audio_url))
+        dl_dest = (job_dir / f"video.{ext}") if has_separate_audio else out_path
         with requests.get(target_url, headers=hdrs, proxies=proxies, stream=True, allow_redirects=True, timeout=30) as r:
             r.raise_for_status()
             total = int(r.headers.get("Content-Length") or 0)
             job.total_bytes = total if total > 0 else None
-            with open(out_path, "wb") as f:
+            with open(dl_dest, "wb") as f:
                 for chunk in r.iter_content(chunk_size=262144):
                     if job.cancel_event.is_set():
                         raise RuntimeError("Cancelled by user.")
@@ -3389,10 +3590,30 @@ def _direct_download_worker(job: DownloadJob, req: DownloadRequest, platform: st
                     spd = done / elapsed
                     job.speed = f"{spd / (1024 * 1024):.2f} MB/s" if spd >= 1048576 else f"{spd / 1024:.0f} KB/s"
                     if total > 0:
-                        job.percent = min(99.0, (done / total) * 100.0)
+                        job.percent = min(90.0 if has_separate_audio else 99.0, (done / total) * (90.0 if has_separate_audio else 100.0))
                         rem = max(0, total - done)
                         job.eta = f"{int(rem / spd)}s" if spd > 0 else None
                     _emit(job)
+
+        if has_separate_audio:
+            job.stage_label = "Downloading audio & muxing..."
+            _emit(job, force=True)
+            audio_path = job_dir / "audio.m4a"
+            with requests.get(req.audio_url, headers=hdrs, proxies=proxies, stream=True, allow_redirects=True, timeout=30) as ar:
+                ar.raise_for_status()
+                with open(audio_path, "wb") as af:
+                    for chunk in ar.iter_content(chunk_size=262144):
+                        if job.cancel_event.is_set():
+                            raise RuntimeError("Cancelled by user.")
+                        if chunk:
+                            af.write(chunk)
+            ffmpeg_bin = _find_binary("ffmpeg")
+            if not ffmpeg_bin:
+                raise RuntimeError("FFmpeg is required to merge video and audio for this post.")
+            _run_ffmpeg(
+                [ffmpeg_bin, "-y", "-i", str(dl_dest), "-i", str(audio_path), "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(out_path)],
+                job.cancel_event,
+            )
 
         fsize = out_path.stat().st_size if out_path.exists() else 0
         if fsize <= 0:
@@ -3464,6 +3685,9 @@ def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, star
         else:
             info_opts = _base_ydl_opts(effective_platform)
             info_opts["skip_download"] = True
+            if req.item_index and req.item_index > 0 and effective_platform != "youtube":
+                info_opts["noplaylist"] = False
+                info_opts["playlist_items"] = str(req.item_index)
             with yt_dlp.YoutubeDL(info_opts) as ydl:
                 meta = ydl.extract_info(effective_url, download=False)
             if not meta:
@@ -3553,6 +3777,9 @@ def _download_worker(job: DownloadJob, req: DownloadRequest, platform: str, star
                 "noplaylist": True,
             }
         )
+        if req.item_index and req.item_index > 0 and effective_platform != "youtube":
+            ydl_opts["noplaylist"] = False
+            ydl_opts["playlist_items"] = str(req.item_index)
 
         # Pre-fetch Spotify cover art concurrently while downloading audio (saves ~1-2s!)
         cover_holder: dict[str, Optional[tuple[bytes, str]]] = {"data": None}

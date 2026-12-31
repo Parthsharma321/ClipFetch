@@ -343,7 +343,8 @@ class MainActivity : AppCompatActivity() {
         var status: QueueStatus = QueueStatus.QUEUED,
         var detail: String = "",
         var savedName: String = "",
-        var activeStem: String = ""
+        var activeStem: String = "",
+        val storyItemIndex: Int = -1
     )
 
     private val downloadQueue = mutableListOf<DownloadTask>()
@@ -3522,47 +3523,70 @@ class MainActivity : AppCompatActivity() {
     private fun allRawFormatsForMedia(media: LoadedMedia?): List<FormatInfo> {
         if (media == null) return emptyList()
         if (media.storyItems.size > 1) {
-            return media.storyItems.mapIndexed { idx, si ->
-                if (si.isVideo) {
-                    FormatInfo(
-                        formatId = "story-${idx + 1}",
-                        ext = "mp4",
-                        kind = "video+audio",
-                        width = si.width,
-                        height = si.height,
-                        fps = 0,
-                        vcodec = si.vcodec,
-                        acodec = si.acodec,
-                        protocol = "https",
-                        tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
-                        filesize = si.filesize,
-                        exactSize = si.exactSize,
-                        url = si.url,
-                        note = "Story ${idx + 1}/${media.storyItems.size} · Clean MP4",
-                        httpHeaders = si.httpHeaders
+            val out = mutableListOf<FormatInfo>()
+            media.storyItems.forEachIndexed { idx, si ->
+                val itemNum = idx + 1
+                if (si.isVideo && si.extraFormats.isNotEmpty()) {
+                    // Emit ALL proper raw formats (V+A, VID, AUD) for every video in an IG/FB carousel!
+                    si.extraFormats.forEach { ef ->
+                        out.add(
+                            ef.copy(
+                                formatId = "item-$itemNum-${ef.formatId}",
+                                note = "Item $itemNum/${media.storyItems.size}${if (ef.note.isNotBlank()) " · ${ef.note}" else ""}"
+                            )
+                        )
+                    }
+                } else if (si.isVideo) {
+                    out.add(
+                        FormatInfo(
+                            formatId = "story-$itemNum",
+                            ext = "mp4",
+                            kind = "video+audio",
+                            width = si.width,
+                            height = si.height,
+                            fps = 0,
+                            vcodec = si.vcodec,
+                            acodec = si.acodec,
+                            protocol = "https",
+                            tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
+                            filesize = si.filesize,
+                            exactSize = si.exactSize,
+                            url = si.url,
+                            note = "Item $itemNum/${media.storyItems.size} · Clean MP4",
+                            httpHeaders = si.httpHeaders
+                        )
                     )
                 } else {
-                    FormatInfo(
-                        formatId = "story-${idx + 1}",
-                        ext = "jpg",
-                        kind = "photo",
-                        width = si.width,
-                        height = si.height,
-                        fps = 0,
-                        vcodec = "none",
-                        acodec = "none",
-                        protocol = "https",
-                        tbr = 0.0,
-                        filesize = si.filesize,
-                        exactSize = si.exactSize,
-                        url = si.url,
-                        note = "Story ${idx + 1}/${media.storyItems.size} · Original Photo",
-                        httpHeaders = si.httpHeaders
+                    out.add(
+                        FormatInfo(
+                            formatId = "story-$itemNum",
+                            ext = "jpg",
+                            kind = "photo",
+                            width = si.width,
+                            height = si.height,
+                            fps = 0,
+                            vcodec = "none",
+                            acodec = "none",
+                            protocol = "https",
+                            tbr = 0.0,
+                            filesize = si.filesize,
+                            exactSize = si.exactSize,
+                            url = si.url,
+                            note = "Item $itemNum/${media.storyItems.size} · Original Photo",
+                            httpHeaders = si.httpHeaders
+                        )
                     )
                 }
             }
+            return out
         }
         return media.formats
+    }
+
+    private fun rawItemSortKey(formatId: String): Int = when {
+        formatId.startsWith("story-") -> formatId.removePrefix("story-").toIntOrNull() ?: 999
+        formatId.startsWith("item-") -> formatId.removePrefix("item-").substringBefore("-").toIntOrNull() ?: 999
+        else -> 999
     }
 
     private fun rebuildRawList() {
@@ -3571,7 +3595,10 @@ class MainActivity : AppCompatActivity() {
             .filter { selectedRawFilter == "all" || it.kind == selectedRawFilter }
             .sortedWith(
                 if ((currentMedia?.storyItems?.size ?: 0) > 1) {
-                    compareBy<FormatInfo> { it.formatId.removePrefix("story-").toIntOrNull() ?: 999 }
+                    compareBy<FormatInfo> { rawItemSortKey(it.formatId) }
+                        .thenByDescending { if (it.kind == "video+audio") 3 else if (it.kind == "video") 2 else if (it.kind == "photo") 1 else 0 }
+                        .thenByDescending { it.height }
+                        .thenByDescending { it.filesize }
                 } else {
                     compareByDescending<FormatInfo> { if (it.kind == "video+audio") 2 else if (it.kind == "video") 1 else 0 }
                         .thenByDescending { it.height }
@@ -3662,7 +3689,7 @@ class MainActivity : AppCompatActivity() {
             leftCol.addView(topLine)
 
             val subParts = mutableListOf<String>()
-            if (f.note.isNotBlank() && f.formatId.startsWith("story-")) subParts.add(f.note)
+            if (f.note.isNotBlank() && (f.formatId.startsWith("story-") || f.formatId.startsWith("item-"))) subParts.add(f.note)
             if (f.vcodec != "none") subParts.add(f.vcodec.substringBefore("."))
             if (f.acodec != "none") subParts.add(f.acodec.substringBefore("."))
             if (f.tbr > 0) subParts.add("${f.tbr.toInt()}k")
@@ -4635,39 +4662,86 @@ class MainActivity : AppCompatActivity() {
             }
         } else 0
         val fList = if (si.isVideo) {
-            listOf(
-                FormatInfo(
-                    formatId = "story-${safeIdx + 1}",
-                    ext = "mp4",
-                    kind = "video+audio",
-                    width = si.width,
-                    height = si.height,
-                    fps = 0,
-                    vcodec = si.vcodec,
-                    acodec = si.acodec,
-                    protocol = "https",
-                    tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
-                    filesize = si.filesize,
-                    exactSize = si.exactSize,
-                    url = si.url,
-                    note = "Story ${safeIdx + 1}/${items.size}",
-                    httpHeaders = si.httpHeaders
+            if (si.extraFormats.isNotEmpty()) {
+                si.extraFormats
+            } else if (!si.audioUrl.isNullOrBlank()) {
+                listOf(
+                    FormatInfo(
+                        formatId = "story-${safeIdx + 1}-v",
+                        ext = "mp4",
+                        kind = "video",
+                        width = si.width,
+                        height = si.height,
+                        fps = 0,
+                        vcodec = si.vcodec,
+                        acodec = "none",
+                        protocol = "https",
+                        tbr = 0.0,
+                        filesize = si.filesize,
+                        exactSize = si.exactSize,
+                        url = si.url,
+                        note = "Item ${safeIdx + 1}/${items.size} (video)",
+                        httpHeaders = si.httpHeaders
+                    ),
+                    FormatInfo(
+                        formatId = "story-${safeIdx + 1}-a",
+                        ext = "m4a",
+                        kind = "audio",
+                        width = 0,
+                        height = 0,
+                        fps = 0,
+                        vcodec = "none",
+                        acodec = si.acodec,
+                        protocol = "https",
+                        tbr = 128.0,
+                        filesize = 0L,
+                        exactSize = false,
+                        url = si.audioUrl,
+                        note = "Item ${safeIdx + 1}/${items.size} (audio)",
+                        httpHeaders = si.httpHeaders
+                    )
                 )
-            )
+            } else {
+                listOf(
+                    FormatInfo(
+                        formatId = "story-${safeIdx + 1}",
+                        ext = "mp4",
+                        kind = "video+audio",
+                        width = si.width,
+                        height = si.height,
+                        fps = 0,
+                        vcodec = si.vcodec,
+                        acodec = si.acodec,
+                        protocol = "https",
+                        tbr = if (si.filesize > 0L && si.durationSec > 0L) (si.filesize * 8.0) / (si.durationSec * 1000.0) else 0.0,
+                        filesize = si.filesize,
+                        exactSize = si.exactSize,
+                        url = si.url,
+                        note = "Story ${safeIdx + 1}/${items.size}",
+                        httpHeaders = si.httpHeaders
+                    )
+                )
+            }
         } else emptyList()
         val pList = if (!si.isVideo) {
             listOf(PhotoItem(1, si.url, si.width, si.height, "jpg", si.filesize, si.exactSize))
         } else emptyList()
+        val stdTiers = if (si.isVideo && si.extraFormats.isNotEmpty()) {
+            listOf(2160, 1440, 1080, 720, 540, 480, 360, 240, 144).filter { q ->
+                si.extraFormats.any { ef -> ef.kind != "audio" && shortQualityTier(ef.width, ef.height) in (q - 40)..(q + 40) }
+            }
+        } else if (tier > 0) listOf(tier) else emptyList()
         return base.copy(
             mediaType = if (si.isVideo) "video" else "photo",
             durationSec = si.durationSec,
             thumbUrl = si.thumbUrl ?: si.url,
             hasVideos = si.isVideo,
             hasPhotos = !si.isVideo,
-            availableQualities = if (tier > 0) listOf(tier) else emptyList(),
+            availableQualities = stdTiers,
             formats = fList,
             photos = pList,
             previewUrl = if (si.isVideo) si.url else null,
+            previewAudioUrl = if (si.isVideo) si.audioUrl else null,
             previewHeaders = si.httpHeaders
         )
     }
@@ -4814,10 +4888,20 @@ class MainActivity : AppCompatActivity() {
         imgWrap.addView(cb)
 
         card.addView(imgWrap)
+        val ageLabel = if (si.timestampSec > 0L) {
+            val diffMin = ((System.currentTimeMillis() / 1000L) - si.timestampSec).coerceAtLeast(0L) / 60L
+            when {
+                diffMin < 1L -> "just now"
+                diffMin < 60L -> "${diffMin}m ago"
+                diffMin < 1440L -> "${diffMin / 60L}h ago"
+                else -> "${diffMin / 1440L}d ago"
+            }
+        } else ""
         val szLabel = TextView(this).apply {
-            text = if (si.filesize > 0L) formatBytes(si.filesize) else if (si.isVideo) "MP4" else "JPG"
+            val baseTxt = if (si.filesize > 0L) formatBytes(si.filesize) else if (si.isVideo) "MP4" else "JPG"
+            text = if (ageLabel.isNotBlank()) "$baseTxt · $ageLabel" else baseTxt
             setTextColor(if (active) p.text else p.textSoft)
-            textSize = 9.5f
+            textSize = 9f
             setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             maxLines = 1
             gravity = Gravity.CENTER
@@ -4858,7 +4942,16 @@ class MainActivity : AppCompatActivity() {
                     rawId = "",
                     startSec = null,
                     endSec = null,
-                    summaryLabel = if (si.isVideo) "Story ${idx + 1}/${items.size} · Original MP4" else "Story ${idx + 1}/${items.size} · Original Photo"
+                    summaryLabel = run {
+                        val isMutedVid = si.isVideo && si.acodec == "none" && si.audioUrl.isNullOrBlank() &&
+                            si.extraFormats.none { it.kind == "audio" || it.kind == "video+audio" }
+                        when {
+                            isMutedVid -> "Story ${idx + 1}/${items.size} · MP4 (No audio)"
+                            si.isVideo -> "Story ${idx + 1}/${items.size} · Original MP4"
+                            else -> "Story ${idx + 1}/${items.size} · Original Photo"
+                        }
+                    },
+                    storyItemIndex = idx + 1
                 )
             )
         }
@@ -4971,32 +5064,19 @@ class MainActivity : AppCompatActivity() {
             storySectionsWrap.addView(hsv)
         }
 
-        if (isMixedSnap) {
-            txtStorySelectorLabel.text = "SNAPCHAT STORY (${videoEntries.size} VIDEOS · ${photoEntries.size} PHOTOS)"
-            storySectionsWrap.addView(TextView(this).apply {
-                text = "VIDEOS (${videoEntries.size})"
-                setTextColor(p.textMuted)
-                textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = (4f * d).toInt()
-                }
-            })
-            addStripRow(videoEntries, topMarginDp = 4)
-            storySectionsWrap.addView(TextView(this).apply {
-                text = "PHOTOS (${photoEntries.size})"
-                setTextColor(p.textMuted)
-                textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = (8f * d).toInt()
-                }
-            })
-            addStripRow(photoEntries, topMarginDp = 4)
-        } else {
-            txtStorySelectorLabel.text = "STORIES (${items.size}) · ORIGINAL FORMAT"
-            addStripRow(items.mapIndexed { i, si -> i to si }, topMarginDp = 4)
+        // Always keep Snapchat 24h stories AND IG/FB mixed carousels in ONE exact chronological / post serial strip!
+        val hasTimestamps = items.any { it.timestampSec > 0L }
+        txtStorySelectorLabel.text = when {
+            base.platform == "snapchat" && hasTimestamps ->
+                "SNAPCHAT 24H STORIES (${items.size} · OLDEST → NEWEST)"
+            isMixedSnap ->
+                "SNAPCHAT STORY (${items.size}: ${videoEntries.size} VID · ${photoEntries.size} PHOTO)"
+            videoEntries.isNotEmpty() && photoEntries.isNotEmpty() ->
+                "POST CAROUSEL (${videoEntries.size} VID · ${photoEntries.size} PHOTO)"
+            else ->
+                "STORIES (${items.size}) · ORIGINAL FORMAT"
         }
+        addStripRow(items.mapIndexed { i, si -> i to si }, topMarginDp = 4)
     }
 
     private fun downloadAllStories() {
@@ -5027,7 +5107,8 @@ class MainActivity : AppCompatActivity() {
                 rawId = "",
                 startSec = null,
                 endSec = null,
-                summaryLabel = label
+                summaryLabel = label,
+                storyItemIndex = idx + 1
             )
             downloadQueue.add(task)
         }
@@ -5736,6 +5817,44 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
+        if (selectedMode == "raw" && media.storyItems.size > 1 && rawId.startsWith("item-")) {
+            val rest = rawId.removePrefix("item-")
+            val itemNum = rest.substringBefore("-").toIntOrNull()
+            val realFid = rest.substringAfter("-", "")
+            val sIdx = itemNum?.minus(1)
+            if (sIdx != null && sIdx in media.storyItems.indices && realFid.isNotBlank()) {
+                val baseStem = media.author.removePrefix("@").ifBlank { media.title.substringBefore(" (") }
+                val singleMedia = buildMediaForStory(media, sIdx).copy(title = "$baseStem Item $itemNum")
+                autoHideProgressJob?.cancel()
+                downloadQueue.add(
+                    DownloadTask(
+                        media = singleMedia,
+                        mode = "raw",
+                        videoFormat = selectedVideoFormat,
+                        videoQuality = selectedVideoQuality,
+                        audioFormat = selectedAudioFormat,
+                        audioBitrate = selectedAudioBitrate,
+                        photoFormat = selectedPhotoFormat,
+                        photoQuality = photoQuality,
+                        photoIndices = emptyList(),
+                        zipPhotos = false,
+                        compatH264 = false,
+                        accurateReencode = false,
+                        gifFps = gifFps,
+                        gifWidth = gifWidth,
+                        rawId = realFid,
+                        startSec = null,
+                        endSec = null,
+                        summaryLabel = "Item $itemNum · Raw $realFid",
+                        storyItemIndex = itemNum
+                    )
+                )
+                progressCard.visibility = View.VISIBLE
+                if (!isQueueRunning && activeTask == null && !ytDlpPausedForResume) processNextInQueue()
+                else { renderQueueUi(); updateSummaryAndSize() }
+                return
+            }
+        }
         if (selectedMode == "photo" && selectedPhotoIndices.isEmpty()) {
             showError("Select at least one photo to download.")
             return
@@ -6087,7 +6206,8 @@ class MainActivity : AppCompatActivity() {
                     accurateReencode = task.accurateReencode
                 )
                 val best = sel.videoFmt ?: return null
-                if (best.kind == "video+audio" &&
+                val hasNoAudioAnywhere = media.formats.none { it.kind == "audio" }
+                if ((best.kind == "video+audio" || (best.kind == "video" && hasNoAudioAnywhere)) &&
                     best.ext == "mp4" &&
                     best.url.startsWith("https") &&
                     "m3u8" !in best.protocol &&
@@ -6452,7 +6572,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         addOption("--newline")
                         addOption("--no-mtime")
-                        addOption("--no-playlist")
+                        if (media.platform != "youtube" && task.storyItemIndex > 0) {
+                            // Carousel fallback: download ONLY the requested item so yt-dlp never crashes on photo slides!
+                            addOption("--playlist-items", "${task.storyItemIndex}")
+                        } else {
+                            addOption("--no-playlist")
+                        }
                         addOption("--no-check-certificates")
                         addOption("--socket-timeout", "20")
                         addOption("--retries", "5")

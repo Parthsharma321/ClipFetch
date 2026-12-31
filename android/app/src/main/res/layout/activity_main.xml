@@ -1763,7 +1763,7 @@
                 android:layout_marginTop="16dp"
                 android:layout_marginBottom="10dp"
                 android:gravity="center"
-                android:text="ClipFetch v4.0.3 · Standalone Android\nDeveloped by Parth Sharma · MIT License"
+                android:text="ClipFetch v4.1.1 · Standalone Android\nDeveloped by Parth Sharma · MIT License"
                 android:textColor="@color/cf_text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -1876,7 +1876,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
-                android:text="MIT License · v4.0.3"
+                android:text="MIT License · v4.1.1"
                 android:textColor="@color/cf_text_muted"
                 android:textSize="10.5sp" />
 

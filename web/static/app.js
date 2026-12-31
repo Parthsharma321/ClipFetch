@@ -1279,19 +1279,22 @@
       return;
     }
 
-    // Direct clean download for raw story-N, Snapchat .1034/.1023, or TikTok direct stream
+    // Direct clean download for raw story-N, item-N-fid, Snapchat .1034/.1023, or TikTok direct stream
     let directUrl = null;
+    let directAudioUrl = null;
     let directExt = null;
     if (state.mode === "raw" && state.video && Array.isArray(state.video.formats)) {
       const rf = state.video.formats.find((x) => x.format_id === rawId);
-      if (rf && rf.url && (rf.format_id.startsWith("story-") || rf.format_id.startsWith("tt-"))) {
+      if (rf && rf.url && (rf.format_id.startsWith("story-") || rf.format_id.startsWith("item-") || rf.format_id.startsWith("tt-"))) {
         directUrl = rf.url;
+        directAudioUrl = rf.audio_url || null;
         directExt = rf.ext;
       }
     } else if (state.mode === "video" && state.video && (state.video.platform === "snapchat" || state.video.platform === "tiktok")) {
       const storyItems = state.video.story_items || [];
       if (storyItems.length === 1 && storyItems[0].url) {
         directUrl = storyItems[0].url;
+        directAudioUrl = storyItems[0].audio_url || null;
         directExt = storyItems[0].ext || "mp4";
       } else if (state.video.platform === "tiktok" && Array.isArray(state.video.formats)) {
         const pref = state.video.formats.find((x) => x.kind === "video+audio" && x.url);
@@ -1318,6 +1321,7 @@
       raw_format_id: state.mode === "raw" ? rawId : null,
       selected_format_id: state.mode !== "raw" && matchedPreset ? matchedPreset.format_id : null,
       direct_url: directUrl,
+      audio_url: directAudioUrl,
       start_time: startStr,
       end_time: endStr,
       accurate_cut: shouldAutoReencodeTrim(),
@@ -2245,22 +2249,35 @@
     const selCount = state.selectedStories.size;
     const vidCnt = items.filter((x) => x.is_video).length;
     const phoCnt = items.length - vidCnt;
+    const hasTs = items.some((x) => (x.timestamp_sec || 0) > 0);
+    const plat = state.video && state.video.platform;
     $("storyCountLabel").textContent = selCount > 0
       ? `${selCount} OF ${items.length} SELECTED`
-      : `STORY (${vidCnt} VID · ${phoCnt} PHOTO)`;
+      : (plat === "snapchat" && hasTs
+        ? `SNAPCHAT 24H STORIES (${items.length} · OLDEST → NEWEST)`
+        : (vidCnt && phoCnt
+          ? `CAROUSEL (${vidCnt} VID · ${phoCnt} PHOTO)`
+          : `STORY (${vidCnt} VID · ${phoCnt} PHOTO)`));
     $("storyDownloadBtn").textContent = selCount > 0
       ? `Download Selected (${selCount})`
       : `Download All (${items.length})`;
     $("storyRawToggleBtn").textContent = state.mode === "raw" ? "Hide Raw" : "Raw Formats";
 
+    const nowSec = Math.floor(Date.now() / 1000);
     items.forEach((si, idx) => {
+      const ts = si.timestamp_sec || 0;
+      let ageTxt = "";
+      if (ts > 0) {
+        const diffMin = Math.max(0, Math.floor((nowSec - ts) / 60));
+        ageTxt = diffMin < 1 ? " · now" : (diffMin < 60 ? ` · ${diffMin}m` : ` · ${Math.floor(diffMin / 60)}h`);
+      }
       const card = document.createElement("div");
       card.className = `story-card${state.selectedStories.has(idx) ? " selected" : ""}`;
       card.innerHTML = `
         <img src="${si.thumbnail || ""}" alt="Story ${idx + 1}" />
         <span class="st-check">${state.selectedStories.has(idx) ? "✓" : ""}</span>
-        <span class="st-badge">${si.is_video ? "▶ MP4" : "PHOTO"}</span>
-        <div class="st-size mono">${si.filesize ? formatBytes(si.filesize) : (si.is_video ? "MP4" : "JPG")}</div>
+        <span class="st-badge">${idx + 1} · ${si.is_video ? "▶ MP4" : "PHOTO"}</span>
+        <div class="st-size mono">${si.filesize ? formatBytes(si.filesize) : (si.is_video ? "MP4" : "JPG")}${ageTxt}</div>
       `;
       card.addEventListener("click", () => {
         if (state.selectedStories.has(idx)) state.selectedStories.delete(idx);
@@ -2282,16 +2299,19 @@
     chosen.forEach((idx) => {
       const si = items[idx];
       if (!si || !si.url) return;
+      const isMutedVid = si.is_video && si.has_audio === false;
       state.queue.push({
         id: `q_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
         title: `${stemBase} ${idx + 1}`,
-        summary: `Story ${idx + 1}/${items.length} · ${si.is_video ? "Original MP4" : "Original Photo"}`,
+        summary: `Item ${idx + 1}/${items.length} · ${isMutedVid ? "MP4 (No audio)" : (si.is_video ? "Video+Audio MP4" : "Original Photo")}`,
         payload: {
           url: state.video.url,
           mode: "raw",
           output_format: si.ext || (si.is_video ? "mp4" : "jpg"),
           raw_format_id: `story-${idx + 1}`,
           direct_url: si.url,
+          audio_url: si.is_video ? (si.audio_url || null) : null,
+          item_index: idx + 1,
           title_hint: `${stemBase} ${idx + 1}`,
         },
         status: "queued",

@@ -57,7 +57,10 @@ data class StoryItem(
     val exactSize: Boolean,
     val vcodec: String = "avc1",
     val acodec: String = "mp4a",
-    val httpHeaders: Map<String, String> = emptyMap()
+    val httpHeaders: Map<String, String> = emptyMap(),
+    val audioUrl: String? = null,
+    val timestampSec: Long = 0L,
+    val extraFormats: List<FormatInfo> = emptyList()
 )
 
 data class LoadedMedia(
@@ -866,13 +869,14 @@ object MediaExtractors {
             }
 
             val pool = Executors.newFixedThreadPool(2)
-            val reelPageUrl = "https://www.instagram.com/reel/$shortcode/"
+            val isPostPath = Regex("""/(?:p|tv)/""").containsMatchIn(target.lowercase(java.util.Locale.US))
+            val igPageUrl = if (isPostPath) "https://www.instagram.com/p/$shortcode/" else "https://www.instagram.com/reel/$shortcode/"
             val botFuture = if (prefetchedHtml.length >= 2500) {
                 null
             } else {
-                pool.submit(Callable { fetchHtml(reelPageUrl, googlebotUa, false) })
+                pool.submit(Callable { fetchHtml(igPageUrl, googlebotUa, false) })
             }
-            val chromeFuture = pool.submit(Callable { fetchHtml(reelPageUrl, chromeHdrUa, true) })
+            val chromeFuture = pool.submit(Callable { fetchHtml(igPageUrl, chromeHdrUa, true) })
 
             val botHtml = prefetchedHtml.ifBlank {
                 try { botFuture?.get(6500, TimeUnit.MILLISECONDS).orEmpty() } catch (_: Exception) { "" }
@@ -888,6 +892,20 @@ object MediaExtractors {
                 if (emb.length >= 2500) htmlSources.add(emb)
             }
             if (htmlSources.isEmpty()) return null
+
+            // Mixed Photo + Video carousel posts (/p/...) must NEVER be truncated to 1 single video!
+            // Delegate straight to yt-dlp (returns ALL photos & ALL videos in exact carousel order).
+            val isCarouselPost = htmlSources.any { src ->
+                val u = unescapeWebString(src)
+                "\"edge_sidecar_to_children\"" in u ||
+                    "\"GraphSidecar\"" in u ||
+                    "\"carousel_media\"" in u ||
+                    Regex(""""carousel_media_count"\s*:\s*([2-9]|\d{2,})""").containsMatchIn(u)
+            }
+            if (isCarouselPost) {
+                ClipFetchApp.appendLog("IG", "Detected carousel post ($shortcode) — delegating to full multi-item extractor")
+                return null
+            }
 
             val rawFmts = mutableListOf<FormatInfo>()
             val seenUrls = mutableSetOf<String>()
@@ -1766,6 +1784,231 @@ object MediaExtractors {
                 } catch (_: Exception) {
                 }
             }
+            // Step 3b: Extract Snapchat's structured `snapList` items WITH timestamps so 24-hour stories
+            // appear in EXACT chronological serial order (oldest -> newest, preserving interleaved photos & videos!).
+            data class RawSnapEntry(
+                val objId: String,
+                val isVideo: Boolean,
+                val mediaUrl: String,
+                val thumbUrl: String,
+                val durationSec: Long,
+                val timestampSec: Long,
+                val width: Int,
+                val height: Int
+            )
+            val snapListEntries = mutableListOf<RawSnapEntry>()
+            val snapListMediaIdRx = Regex("""/([A-Za-z0-9_-]{10,})\.(?:27|1023|1034|256)\.IRZXSOY""", RegexOption.IGNORE_CASE)
+            fun parseTimestampSec(obj: JSONObject): Long {
+                val rawObj = obj.opt("timestampInSec") ?: obj.opt("timestampMs") ?: obj.opt("uploadTime") ?: return 0L
+                val v = when (rawObj) {
+                    is JSONObject -> rawObj.optStr("value").toLongOrNull() ?: 0L
+                    is Number -> rawObj.toLong()
+                    is String -> rawObj.toLongOrNull() ?: 0L
+                    else -> 0L
+                }
+                return if (v > 10_000_000_000L) v / 1000L else v
+            }
+            fun extractSnapVal(obj: JSONObject?, key: String): String {
+                if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+                val v = obj.opt(key)
+                return when (v) {
+                    is String -> v
+                    is JSONObject -> v.optStr("value").ifBlank { v.optStr("url") }
+                    else -> ""
+                }
+            }
+            fun collectSnapLists(node: Any?) {
+                when (node) {
+                    is JSONObject -> {
+                        val sl = node.optJSONArray("snapList")
+                        if (sl != null && sl.length() > 0) {
+                            for (i in 0 until sl.length()) {
+                                val sObj = sl.optJSONObject(i) ?: continue
+                                val su = sObj.optJSONObject("snapUrls") ?: continue
+                                val mu = extractSnapVal(su, "mediaUrl").let { unwrapSnapCdnUrl(it) }
+                                if (!mu.startsWith("http")) continue
+                                val pv = extractSnapVal(su, "mediaPreviewUrl").let { unwrapSnapCdnUrl(it) }
+                                val mLow = mu.lowercase(java.util.Locale.US)
+                                val isPhoto = ".1023.irzxsoy" in mLow ||
+                                    "popularimagestory" in mLow ||
+                                    (sObj.optIntSafe("snapMediaType", -1) == 0 && ".mp4" !in mLow && ".1034." !in mLow && ".27." !in mLow)
+                                val objId = snapListMediaIdRx.find(mu)?.groupValues?.get(1)
+                                    ?: snapListMediaIdRx.find(pv)?.groupValues?.get(1)
+                                    ?: mu.substringBefore("?").substringAfterLast("/")
+                                val ts = parseTimestampSec(sObj)
+                                val durMs = sObj.optLongSafe("durationMs", 0L)
+                                val w = sObj.optIntSafe("width", 0)
+                                val h = sObj.optIntSafe("height", 0)
+                                snapListEntries.add(
+                                    RawSnapEntry(
+                                        objId = objId,
+                                        isVideo = !isPhoto,
+                                        mediaUrl = mu,
+                                        thumbUrl = pv,
+                                        durationSec = if (durMs > 0L) durMs / 1000L else 0L,
+                                        timestampSec = ts,
+                                        width = if (w in 200..4096) w else 0,
+                                        height = if (h in 200..4096) h else 0
+                                    )
+                                )
+                            }
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) collectSnapLists(node.opt(keys.next()))
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) collectSnapLists(node.opt(i))
+                    }
+                }
+            }
+            if (nextJsonStr.isNotBlank()) {
+                try { collectSnapLists(JSONObject(nextJsonStr)) } catch (_: Exception) {}
+            }
+            // Fallback scan of embedded <script> tags containing "snapList" when __NEXT_DATA__ wasn't separated
+            if (snapListEntries.isEmpty() && html.isNotBlank() && "\"snapList\"" in html) {
+                extractJsonArrayAt(unescapeWebString(html), "snapList")?.let { arrStr ->
+                    try {
+                        collectSnapLists(JSONObject("{\"snapList\":$arrStr}"))
+                    } catch (_: Exception) {}
+                }
+            }
+
+            // Dedupe ordered snapList entries by objId & sort strictly ascending by timestampSec (oldest -> newest)!
+            val orderedSnapEntries = if (snapListEntries.isNotEmpty()) {
+                val deduped = snapListEntries.distinctBy { it.objId }
+                val nowSec = System.currentTimeMillis() / 1000L
+                val active24h = deduped.filter { it.timestampSec > 0L && (nowSec - it.timestampSec) in -3600L..90000L }
+                // If at least 1 active 24h snap exists, show ONLY active 24h snaps; otherwise keep all (Highlights)!
+                val chosen = if (active24h.isNotEmpty()) active24h else deduped
+                if (chosen.any { it.timestampSec > 0L }) {
+                    chosen.sortedWith(compareBy<RawSnapEntry> { if (it.timestampSec > 0L) it.timestampSec else Long.MAX_VALUE })
+                } else chosen
+            } else emptyList()
+
+            // Wait — if this is a public story link (not /spotlight/ and not exact single snap), return ALL 24h stories in serial order!
+            val isSpotlightLinkEarly = "/spotlight/" in cleanUrl.lowercase(java.util.Locale.US)
+            if (!isSpotlightLinkEarly && !exactSnapMatched && orderedSnapEntries.size > 1) {
+                val thumbCleanBasesByIdEarly = linkedMapOf<String, MutableList<String>>()
+                orderedSnapEntries.forEach { e ->
+                    listOf(e.thumbUrl, e.mediaUrl).forEach { raw ->
+                        val u = unwrapSnapCdnUrl(raw)
+                        val m = Regex("""(https?://(?:bolt-gcdn|cf-st)\.sc-cdn\.net/[^?\s"'<>\\]+?/([A-Za-z0-9_-]{10,}))\.(?:27|1034|256)\.IRZXSOY""", RegexOption.IGNORE_CASE).find(u)
+                        if (m != null) {
+                            val list = thumbCleanBasesByIdEarly.getOrPut(m.groupValues[2]) { mutableListOf() }
+                            if (m.groupValues[1] !in list) list.add(m.groupValues[1])
+                        }
+                    }
+                }
+                val perItemCandidates = orderedSnapEntries.take(40).map { e ->
+                    if (e.isVideo) {
+                        val cands = linkedSetOf<String>()
+                        val bm = Regex("""(https?://(?:bolt-gcdn|cf-st)\.sc-cdn\.net/[^?\s"'<>\\]+?/([A-Za-z0-9_-]{10,}))\.(?:27|1034|256)\.IRZXSOY""", RegexOption.IGNORE_CASE).find(e.mediaUrl)
+                        val objId = bm?.groupValues?.get(2) ?: e.objId
+                        // Universal zero-watermark law: clean .1034 lives on EXACT same host+bucket as .256 thumbnail!
+                        thumbCleanBasesByIdEarly[objId].orEmpty().forEach { tb -> cands.add("$tb.1034.IRZXSOY") }
+                        if (bm != null) cands.add("${bm.groupValues[1]}.1034.IRZXSOY")
+                        if (objId.length >= 10) cands.add("https://cf-st.sc-cdn.net/d/$objId.1034.IRZXSOY")
+                        cands.add(e.mediaUrl)
+                        cands.toList()
+                    } else {
+                        listOf(e.mediaUrl.substringBefore("?"))
+                    }
+                }
+                val flatToProbe = perItemCandidates.flatten().distinct()
+                val flatSizes = parallelHeadSizes(flatToProbe.map { it to scHeaders }, timeoutMs = 7000)
+                val sizeByUrl = flatToProbe.zip(flatSizes).toMap()
+
+                val serialStories = mutableListOf<StoryItem>()
+                orderedSnapEntries.take(40).forEachIndexed { idx, e ->
+                    val cands = perItemCandidates[idx]
+                    val bestUrl = if (e.isVideo) {
+                        cands.firstOrNull { (sizeByUrl[it] ?: 0L) > 10_000L } ?: e.mediaUrl
+                    } else e.mediaUrl.substringBefore("?")
+                    val bestSz = sizeByUrl[bestUrl] ?: 0L
+                    if (e.isVideo && bestSz <= 10_000L && ".1034." !in bestUrl.lowercase(java.util.Locale.US)) return@forEachIndexed
+                    val th = if (e.isVideo) {
+                        val tb = thumbCleanBasesByIdEarly[e.objId]?.firstOrNull()
+                        if (tb != null) "$tb.256.IRZXSOY"
+                        else if (e.thumbUrl.startsWith("http")) e.thumbUrl
+                        else "https://cf-st.sc-cdn.net/d/${e.objId}.256.IRZXSOY"
+                    } else bestUrl
+                    var w = e.width
+                    var h = e.height
+                    var d = e.durationSec
+                    if (e.isVideo && (w <= 0 || h <= 0)) {
+                        val (pw, ph, pd) = probeVideoMeta(bestUrl, scHeaders)
+                        if (pw > 0 && ph > 0) { w = pw; h = ph }
+                        if (d <= 0L && pd > 0L) d = pd
+                    }
+                    serialStories.add(
+                        StoryItem(
+                            index = serialStories.size + 1,
+                            isVideo = e.isVideo,
+                            url = bestUrl,
+                            thumbUrl = th,
+                            width = w,
+                            height = h,
+                            durationSec = d,
+                            filesize = bestSz,
+                            exactSize = bestSz > 0L,
+                            vcodec = if (e.isVideo) "avc1" else "none",
+                            acodec = if (e.isVideo) "mp4a" else "none",
+                            httpHeaders = scHeaders,
+                            timestampSec = e.timestampSec
+                        )
+                    )
+                }
+                if (serialStories.size > 1) {
+                    val firstS = serialStories.first()
+                    val firstTier = if (firstS.isVideo) stdQualityLabel(firstS.width, firstS.height) else 0
+                    val firstFormats = if (firstS.isVideo) {
+                        listOf(
+                            FormatInfo(
+                                formatId = "story-1",
+                                ext = "mp4",
+                                kind = "video+audio",
+                                width = firstS.width,
+                                height = firstS.height,
+                                fps = 0,
+                                vcodec = "avc1",
+                                acodec = "mp4a",
+                                protocol = "https",
+                                tbr = if (firstS.filesize > 0L && firstS.durationSec > 0L) (firstS.filesize * 8.0) / (firstS.durationSec * 1000.0) else 0.0,
+                                filesize = firstS.filesize,
+                                exactSize = firstS.exactSize,
+                                url = firstS.url,
+                                note = "Story 1/${serialStories.size} · Clean MP4",
+                                httpHeaders = scHeaders
+                            )
+                        )
+                    } else emptyList()
+                    val firstPhotos = if (!firstS.isVideo) {
+                        listOf(PhotoItem(1, firstS.url, firstS.width, firstS.height, "jpg", firstS.filesize, firstS.exactSize))
+                    } else emptyList()
+                    ClipFetchApp.appendLog("Snapchat", "Serial 24h snapList: ${serialStories.size} items (oldest -> newest)")
+                    return LoadedMedia(
+                        platform = "snapchat",
+                        mediaType = "carousel",
+                        url = rawUrl,
+                        targetUrl = finalUrl,
+                        title = cleanDisplayTitle("${title.ifBlank { "$author Stories" }} (${serialStories.size} items)", author),
+                        author = author,
+                        durationSec = firstS.durationSec,
+                        uploadYear = "",
+                        thumbUrl = firstS.thumbUrl ?: firstS.url,
+                        hasVideos = firstS.isVideo,
+                        hasPhotos = !firstS.isVideo,
+                        isAudioOnly = false,
+                        availableQualities = if (firstTier > 0) listOf(firstTier) else emptyList(),
+                        formats = firstFormats,
+                        photos = firstPhotos,
+                        previewUrl = if (firstS.isVideo) firstS.url else null,
+                        previewHeaders = scHeaders,
+                        storyItems = serialStories
+                    )
+                }
+            }
+
             // Merge clean __NEXT_DATA__ URLs FIRST, then intercepted/non-og videoUrls, and log every distinct URL!
             val mergedVideos = linkedSetOf<String>()
             mergedVideos.addAll(cleanPriorityVideos)
@@ -1885,26 +2128,64 @@ object MediaExtractors {
                 (distinctSnapIds.size > 1 || (distinctSnapIds.size + distinctPhotoList.size > 1))
 
             if (isLikelySnapStory) {
-                val candCleanList = derivedClean.toList().distinct().take(24)
-                val candSizes = if (candCleanList.isNotEmpty()) parallelHeadSizes(candCleanList.map { it to scHeaders }, timeoutMs = 7000) else emptyList()
-                val seenSnapIds = mutableSetOf<String>()
+                // Fallback document-order scan: keep interleaved videos & photos in EXACT appearance order
+                // (never dump all videos before all photos!), up to 40 unique snaps!
+                data class DocItem(val objId: String, val isVideo: Boolean, val videoCands: List<String> = emptyList(), val photoUrl: String = "")
+                val orderedDocItems = linkedMapOf<String, DocItem>()
+                val videoCandsById = linkedMapOf<String, MutableList<String>>()
+                derivedClean.forEach { cu ->
+                    val objId = mediaIdRegex.find(cu)?.groupValues?.get(2).orEmpty()
+                    if (objId.isNotBlank()) {
+                        val list = videoCandsById.getOrPut(objId) { mutableListOf() }
+                        if (cu !in list) list.add(cu)
+                    }
+                }
+                val photoById = linkedMapOf<String, String>()
+                distinctPhotoList.forEach { (pu, _, _) ->
+                    val pid = Regex("""/([A-Za-z0-9_-]{10,})\.1023\.IRZXSOY""", RegexOption.IGNORE_CASE).find(pu)?.groupValues?.get(1)
+                        ?: pu.substringBefore("?").substringAfterLast("/")
+                    photoById.putIfAbsent(pid, pu)
+                }
+                // Walk videoUrls in exact original appearance order so photo+video stay interleaved!
+                videoUrls.forEach { rawC ->
+                    val u = unwrapSnapCdnUrl(rawC.trimEnd('\\', '"', '\''))
+                    val low = u.lowercase(java.util.Locale.US)
+                    if (".1023.irzxsoy" in low || "popularimagestory" in low) {
+                        val cleanP = u.substringBefore("?")
+                        val pid = Regex("""/([A-Za-z0-9_-]{10,})\.1023\.IRZXSOY""", RegexOption.IGNORE_CASE).find(cleanP)?.groupValues?.get(1)
+                            ?: cleanP.substringAfterLast("/")
+                        if (pid !in orderedDocItems) orderedDocItems[pid] = DocItem(pid, false, photoUrl = cleanP)
+                    } else {
+                        val m = mediaIdRegex.find(u) ?: return@forEach
+                        val objId = m.groupValues[2]
+                        if (objId !in orderedDocItems && videoCandsById.containsKey(objId)) {
+                            orderedDocItems[objId] = DocItem(objId, true, videoCands = videoCandsById[objId].orEmpty())
+                        }
+                    }
+                }
+                // Append any photo that only appeared outside videoUrls
+                photoById.forEach { (pid, pu) ->
+                    if (pid !in orderedDocItems) orderedDocItems[pid] = DocItem(pid, false, photoUrl = pu)
+                }
+
+                val cappedItems = orderedDocItems.values.take(40)
+                val flatProbes = cappedItems.flatMap { it -> if (it.isVideo) it.videoCands else listOf(it.photoUrl) }.distinct()
+                val flatSizes = if (flatProbes.isNotEmpty()) parallelHeadSizes(flatProbes.map { it to scHeaders }, timeoutMs = 7000) else emptyList()
+                val szMap = flatProbes.zip(flatSizes).toMap()
+
                 val rawSnapStories = mutableListOf<StoryItem>()
-                candCleanList.forEachIndexed { idx, cu ->
-                    val sz = candSizes.getOrElse(idx) { 0L }
-                    val bm = mediaIdRegex.find(cu)
-                    val objId = bm?.groupValues?.get(2).orEmpty()
-                    if (sz > 10_000L && (objId.isBlank() || seenSnapIds.add(objId))) {
-                        // Prefer indexed .256 thumbnail base, then cf-st.sc-cdn.net/d/<ID>.256.IRZXSOY!
-                        // (/o/<ID>.256.IRZXSOY returns 404 while /d/<ID>.256.IRZXSOY returns 200 OK!)
-                        val th = thumbCleanBasesById[objId]?.firstOrNull()?.let { "$it.256.IRZXSOY" }
-                            ?: if (objId.isNotBlank()) "https://cf-st.sc-cdn.net/d/$objId.256.IRZXSOY"
-                            else if (bm != null) "${bm.groupValues[1]}.256.IRZXSOY" else thumb
-                        val (pw, ph, pd) = probeVideoMeta(cu, scHeaders)
+                cappedItems.forEach { di ->
+                    if (di.isVideo) {
+                        val bestV = di.videoCands.firstOrNull { (szMap[it] ?: 0L) > 10_000L } ?: return@forEach
+                        val sz = szMap[bestV] ?: 0L
+                        val th = thumbCleanBasesById[di.objId]?.firstOrNull()?.let { "$it.256.IRZXSOY" }
+                            ?: "https://cf-st.sc-cdn.net/d/${di.objId}.256.IRZXSOY"
+                        val (pw, ph, pd) = probeVideoMeta(bestV, scHeaders)
                         rawSnapStories.add(
                             StoryItem(
-                                index = rawSnapStories.size,
+                                index = rawSnapStories.size + 1,
                                 isVideo = true,
-                                url = cu,
+                                url = bestV,
                                 thumbUrl = th,
                                 width = pw,
                                 height = ph,
@@ -1916,27 +2197,24 @@ object MediaExtractors {
                                 httpHeaders = scHeaders
                             )
                         )
-                    }
-                }
-                val pList = distinctPhotoList
-                val pSzList = if (pList.isNotEmpty()) parallelHeadSizes(pList.map { it.first to scHeaders }, timeoutMs = 5500) else emptyList()
-                pList.forEachIndexed { idx, (pu, pw, ph) ->
-                    val sz = pSzList.getOrElse(idx) { 0L }
-                    if (sz > 1_000L || ".1023.irzxsoy" in pu.lowercase(java.util.Locale.US)) {
-                        rawSnapStories.add(
-                            StoryItem(
-                                index = rawSnapStories.size,
-                                isVideo = false,
-                                url = pu,
-                                thumbUrl = pu,
-                                width = pw,
-                                height = ph,
-                                durationSec = 0L,
-                                filesize = sz,
-                                exactSize = sz > 0L,
-                                httpHeaders = scHeaders
+                    } else {
+                        val sz = szMap[di.photoUrl] ?: 0L
+                        if (sz > 1_000L || ".1023.irzxsoy" in di.photoUrl.lowercase(java.util.Locale.US)) {
+                            rawSnapStories.add(
+                                StoryItem(
+                                    index = rawSnapStories.size + 1,
+                                    isVideo = false,
+                                    url = di.photoUrl,
+                                    thumbUrl = di.photoUrl,
+                                    width = 0,
+                                    height = 0,
+                                    durationSec = 0L,
+                                    filesize = sz,
+                                    exactSize = sz > 0L,
+                                    httpHeaders = scHeaders
+                                )
                             )
-                        )
+                        }
                     }
                 }
                 if (rawSnapStories.size > 1) {
@@ -1945,7 +2223,7 @@ object MediaExtractors {
                     val firstFormats = if (firstS.isVideo) {
                         listOf(
                             FormatInfo(
-                                formatId = "snap-story-1",
+                                formatId = "story-1",
                                 ext = "mp4",
                                 kind = "video+audio",
                                 width = firstS.width,
@@ -3051,6 +3329,187 @@ object MediaExtractors {
         var durationSec = root.optDouble("duration", 0.0).takeIf { !it.isNaN() }?.toLong() ?: 0L
         var thumbUrl = root.optStr("thumbnail").ifBlank { null }
 
+        // Multi-item carousel posts (Instagram / Facebook photo + video posts):
+        // Keep EVERY photo AND EVERY video in exact carousel order, guaranteeing video+audio on every video!
+        if (entries != null && entries.length() > 1 && platform != "youtube") {
+            val carouselItems = mutableListOf<StoryItem>()
+            for (i in 0 until entries.length()) {
+                val e = entries.optJSONObject(i) ?: continue
+                val eHeaders = extractHeaders(e).ifEmpty { extractHeaders(root) }
+                val eFmtsArr = e.optJSONArray("formats")
+                val eDur = e.optDouble("duration", 0.0).takeIf { !it.isNaN() && it > 0 }?.toLong() ?: 0L
+                val eThumb = e.optStr("thumbnail").ifBlank { pickBestThumb(e) }
+                val parsedFmts = mutableListOf<FormatInfo>()
+                if (eFmtsArr != null) {
+                    for (j in 0 until eFmtsArr.length()) {
+                        val f = eFmtsArr.optJSONObject(j) ?: continue
+                        val fid = f.optStr("format_id")
+                        val ext = f.optStr("ext").lowercase()
+                        if (fid.isBlank() || ext in setOf("mhtml", "jpg", "jpeg", "png", "webp", "srt", "vtt")) continue
+                        val hasVcKey = f.has("vcodec") && !f.isNull("vcodec")
+                        val hasAcKey = f.has("acodec") && !f.isNull("acodec")
+                        val vc = f.optStr("vcodec", if (!hasVcKey && (!hasAcKey || ext in setOf("mp4", "webm", "mov"))) "unknown" else "none")
+                        val ac = f.optStr("acodec", if (!hasVcKey && !hasAcKey) "unknown" else "none")
+                        if (vc == "none" && ac == "none") continue
+                        val kind = when {
+                            !hasVcKey && !hasAcKey -> "video+audio"
+                            vc != "none" && ac != "none" -> "video+audio"
+                            vc != "none" -> "video"
+                            else -> "audio"
+                        }
+                        val exact = f.optLongSafe("filesize", 0L)
+                        val approx = f.optLongSafe("filesize_approx", 0L)
+                        val tbr = f.optDouble("tbr", 0.0).let { if (it.isNaN()) 0.0 else it }
+                        val sz = when {
+                            exact > 0L -> exact
+                            approx > 0L -> approx
+                            tbr > 0.0 && eDur > 0L -> ((tbr * 1000.0 * eDur) / 8.0).toLong()
+                            else -> 0L
+                        }
+                        parsedFmts.add(
+                            FormatInfo(
+                                formatId = fid,
+                                ext = ext,
+                                kind = kind,
+                                width = f.optIntSafe("width", 0),
+                                height = f.optIntSafe("height", 0),
+                                fps = f.optIntSafe("fps", 0),
+                                vcodec = if (vc == "unknown") "avc1" else vc,
+                                acodec = if (ac == "unknown") "mp4a" else ac,
+                                protocol = f.optStr("protocol", "").lowercase(),
+                                tbr = tbr,
+                                filesize = sz,
+                                exactSize = exact > 0L,
+                                url = f.optStr("url"),
+                                note = f.optStr("format_note"),
+                                httpHeaders = extractHeaders(f).ifEmpty { eHeaders }
+                            )
+                        )
+                    }
+                }
+                if (parsedFmts.isNotEmpty()) {
+                    // Probe real byte sizes for non-m3u8 HTTPS formats
+                    val probeIdx = parsedFmts.indices
+                        .filter { !parsedFmts[it].exactSize && parsedFmts[it].url.startsWith("https") && "m3u8" !in parsedFmts[it].protocol }
+                        .take(12)
+                    if (probeIdx.isNotEmpty()) {
+                        val szList = parallelHeadSizes(probeIdx.map { parsedFmts[it].url to parsedFmts[it].httpHeaders }, timeoutMs = 5500)
+                        probeIdx.forEachIndexed { pos, fi ->
+                            val sz = szList.getOrElse(pos) { 0L }
+                            if (sz > 0L) parsedFmts[fi] = parsedFmts[fi].copy(filesize = sz, exactSize = true)
+                        }
+                    }
+                    // Guarantee VIDEO + AUDIO: prefer muxed video+audio MP4; otherwise attach best audio stream!
+                    val muxedBest = parsedFmts
+                        .filter { it.url.startsWith("http") && it.kind == "video+audio" && it.ext == "mp4" && "m3u8" !in it.protocol }
+                        .sortedWith(compareByDescending<FormatInfo> { stdQualityLabel(it.width, it.height) }.thenByDescending { it.filesize }.thenByDescending { it.tbr })
+                        .firstOrNull()
+                        ?: parsedFmts.firstOrNull { it.url.startsWith("http") && it.kind == "video+audio" }
+                    val videoOnlyBest = if (muxedBest == null) {
+                        parsedFmts.filter { it.url.startsWith("http") && it.kind == "video" }
+                            .sortedWith(compareByDescending<FormatInfo> { if (it.vcodec.startsWith("avc")) 1 else 0 }.thenByDescending { stdQualityLabel(it.width, it.height) }.thenByDescending { it.filesize })
+                            .firstOrNull()
+                    } else null
+                    val audioBest = parsedFmts.filter { it.url.startsWith("http") && it.kind == "audio" }.maxByOrNull { it.tbr }
+                    val pickedV = muxedBest ?: videoOnlyBest ?: parsedFmts.first()
+                    val pairAudioUrl = if (pickedV.kind == "video") audioBest?.url else null
+                    val totalSize = pickedV.filesize + (if (pairAudioUrl != null) audioBest?.filesize ?: 0L else 0L)
+                    carouselItems.add(
+                        StoryItem(
+                            index = carouselItems.size + 1,
+                            isVideo = true,
+                            url = pickedV.url,
+                            thumbUrl = eThumb,
+                            width = pickedV.width.takeIf { it > 0 } ?: e.optIntSafe("width", 0),
+                            height = pickedV.height.takeIf { it > 0 } ?: e.optIntSafe("height", 0),
+                            durationSec = eDur,
+                            filesize = totalSize,
+                            exactSize = pickedV.exactSize && (pairAudioUrl == null || audioBest?.exactSize == true),
+                            vcodec = pickedV.vcodec,
+                            acodec = if (pairAudioUrl != null) (audioBest?.acodec ?: "mp4a") else pickedV.acodec,
+                            httpHeaders = pickedV.httpHeaders,
+                            audioUrl = pairAudioUrl,
+                            extraFormats = parsedFmts
+                        )
+                    )
+                } else {
+                    val bestPhoto = pickBestThumb(e)
+                    if (!bestPhoto.isNullOrBlank()) {
+                        carouselItems.add(
+                            StoryItem(
+                                index = carouselItems.size + 1,
+                                isVideo = false,
+                                url = bestPhoto,
+                                thumbUrl = bestPhoto,
+                                width = e.optIntSafe("width", 0),
+                                height = e.optIntSafe("height", 0),
+                                durationSec = 0L,
+                                filesize = 0L,
+                                exactSize = false,
+                                httpHeaders = eHeaders
+                            )
+                        )
+                    }
+                }
+            }
+            // Probe photo sizes in parallel
+            val photoIdxs = carouselItems.indices.filter { !carouselItems[it].isVideo }
+            if (photoIdxs.isNotEmpty()) {
+                val pSizes = parallelHeadSizes(photoIdxs.map { carouselItems[it].url to carouselItems[it].httpHeaders }, timeoutMs = 5500)
+                photoIdxs.forEachIndexed { pos, ci ->
+                    val sz = pSizes.getOrElse(pos) { 0L }
+                    if (sz > 0L) carouselItems[ci] = carouselItems[ci].copy(filesize = sz, exactSize = true)
+                }
+            }
+            if (carouselItems.size > 1) {
+                val first = carouselItems.first()
+                val firstFormats = if (first.isVideo) {
+                    first.extraFormats.ifEmpty {
+                        listOf(
+                            FormatInfo(
+                                formatId = "story-1", ext = "mp4",
+                                kind = if (first.audioUrl == null) "video+audio" else "video",
+                                width = first.width, height = first.height, fps = 0,
+                                vcodec = first.vcodec, acodec = first.acodec, protocol = "https",
+                                tbr = 0.0, filesize = first.filesize, exactSize = first.exactSize,
+                                url = first.url, note = "Item 1/${carouselItems.size}", httpHeaders = first.httpHeaders
+                            )
+                        )
+                    }
+                } else emptyList()
+                val firstPhotos = if (!first.isVideo) {
+                    listOf(PhotoItem(1, first.url, first.width, first.height, "jpg", first.filesize, first.exactSize))
+                } else emptyList()
+                val authorC = root.optStr("uploader", root.optStr("channel", platform.replaceFirstChar { it.uppercase() }))
+                val descC = root.optStr("description", "")
+                val rawTitleC = root.optStr("title", authorC)
+                val stdHeightsC = listOf(2160, 1440, 1080, 720, 540, 480, 360, 240, 144)
+                val firstTiers = firstFormats.filter { it.kind != "audio" }.map { stdQualityLabel(it.width, it.height) }.filter { it > 0 }.toSet()
+                val uploadDateC = root.optStr("upload_date")
+                return LoadedMedia(
+                    platform = platform,
+                    mediaType = "carousel",
+                    url = url,
+                    targetUrl = root.optStr("webpage_url").ifBlank { url },
+                    title = cleanDisplayTitle("$rawTitleC (${carouselItems.size} items)", authorC, descC),
+                    author = authorC,
+                    durationSec = first.durationSec,
+                    uploadYear = if (uploadDateC.length >= 4) uploadDateC.substring(0, 4) else "",
+                    thumbUrl = first.thumbUrl ?: first.url,
+                    hasVideos = first.isVideo,
+                    hasPhotos = !first.isVideo,
+                    isAudioOnly = false,
+                    availableQualities = stdHeightsC.filter { it in firstTiers },
+                    formats = firstFormats,
+                    photos = firstPhotos,
+                    previewUrl = if (first.isVideo) first.url else null,
+                    previewAudioUrl = first.audioUrl,
+                    previewHeaders = first.httpHeaders,
+                    storyItems = carouselItems,
+                    viewCount = root.optLongSafe("view_count", 0L)
+                )
+            }
+        }
         if (entries != null && entries.length() > 0 && platform != "youtube") {
             var firstVideo: JSONObject? = null
             for (i in 0 until entries.length()) {
@@ -3086,7 +3545,7 @@ object MediaExtractors {
 
                 val hasVcKey = f.has("vcodec") && !f.isNull("vcodec")
                 val hasAcKey = f.has("acodec") && !f.isNull("acodec")
-                val vc = f.optStr("vcodec", if (!hasVcKey && !hasAcKey) "unknown" else "none")
+                val vc = f.optStr("vcodec", if (!hasVcKey && (!hasAcKey || ext in setOf("mp4", "webm", "mov"))) "unknown" else "none")
                 val ac = f.optStr("acodec", if (!hasVcKey && !hasAcKey) "unknown" else "none")
                 if (vc == "none" && ac == "none") continue
 
@@ -3225,6 +3684,10 @@ object MediaExtractors {
         val year = if (uploadDate.length >= 4) uploadDate.substring(0, 4) else ""
         val viewCount = root.optLongSafe("view_count", 0L)
 
+        val previewAudioFmt = if (previewFmt?.kind == "video") {
+            finalizedFormats.filter { it.url.startsWith("http") && it.kind == "audio" }.maxByOrNull { it.tbr }
+        } else null
+
         return LoadedMedia(
             platform = platform,
             mediaType = if (photos.size > 1) "carousel" else if (photos.isNotEmpty() && finalizedFormats.isEmpty()) "photo" else "video",
@@ -3243,6 +3706,7 @@ object MediaExtractors {
             photos = photos,
             chapters = chapters,
             previewUrl = previewFmt?.url?.ifBlank { null },
+            previewAudioUrl = previewAudioFmt?.url?.ifBlank { null },
             previewHeaders = previewFmt?.httpHeaders ?: rootHeaders,
             viewCount = viewCount
         )
