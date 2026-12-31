@@ -40,9 +40,9 @@ WHAT THIS INSTALLER DOES
 
 SYSTEM NOTES
   • Windows 10 / 11 (64-bit) recommended; uses Edge WebView2 for the UI
-  • Setup automatically downloads & installs FFmpeg + FFprobe (for
-    1080p/4K merges, audio, GIF & trimming) and Deno (for reliable
-    YouTube extraction) into ClipFetch\bin (skips if already installed)
+  • Setup automatically downloads & installs FFmpeg + FFprobe (~35 MB .7z)
+    and Deno (~42 MB .zip) in parallel from GitHub CDN into ClipFetch\bin
+    (skips if already installed)
   • Because this open-source build is unsigned, Windows SmartScreen
     may display a warning on first launch — click More info > Run anyway
 

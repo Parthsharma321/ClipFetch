@@ -559,6 +559,7 @@
 
       <span class="mini-label" style="margin-top:14px">Engine &amp; Diagnostics</span>
       <div class="settings-box settings-btn-stack">
+        <button type="button" class="btn btn-secondary btn-sm" id="setInstallToolsBtn">Install / Check FFmpeg &amp; Deno</button>
         <button type="button" class="btn btn-green btn-sm" id="setUpdateEngineBtn">Update yt-dlp Engine</button>
         <button type="button" class="btn btn-secondary btn-sm" id="setViewLogsBtn">Check App &amp; Download Logs</button>
         <button type="button" class="btn btn-ghost btn-sm" id="setOpenVpnBtn">Open VPN &amp; Network Control</button>
@@ -687,6 +688,44 @@
     </div>
   </div>
 
+  <!-- Missing Media Tools Modal (FFmpeg & Deno required for downloads) -->
+  <div class="modal-backdrop hidden" id="missingToolsModal" role="dialog" aria-modal="true" aria-labelledby="missingToolsTitle">
+    <div class="modal-card" style="max-width:460px">
+      <div class="card-header" style="margin-bottom:8px">
+        <h3 id="missingToolsTitle">Required Media Tools Missing</h3>
+        <button type="button" class="icon-btn" id="closeMissingToolsModal" aria-label="Close required tools modal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <p class="card-sub" style="margin:0 0 12px;line-height:1.5">
+        <strong>FFmpeg</strong> and <strong>Deno</strong> are required for downloading and processing videos, merging 1080p/4K audio, converting MP3/FLAC/WAV/GIF, trimming clips, and reliable YouTube extraction.
+      </p>
+      <div class="settings-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span><strong>FFmpeg + FFprobe</strong> <span class="card-sub">(video/audio merge &amp; trim)</span></span>
+          <span class="status-badge" id="toolBadgeFfmpeg">Checking…</span>
+        </div>
+        <div class="settings-divider"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span><strong>Deno JS Runtime</strong> <span class="card-sub">(YouTube extraction)</span></span>
+          <span class="status-badge" id="toolBadgeDeno">Checking…</span>
+        </div>
+      </div>
+      <div id="toolsProgressBox" class="hidden" style="margin-bottom:12px">
+        <p class="card-sub" id="toolsStageText" style="margin:0 0 6px">Starting fast parallel download…</p>
+        <div class="progress-bar-track">
+          <div class="progress-bar-fill" id="toolsProgressFill" style="width:0%"></div>
+        </div>
+        <p class="card-sub mono" id="toolsProgressDetail" style="margin:6px 0 0"></p>
+      </div>
+      <p class="card-sub hidden" id="toolsErrorText" style="margin:0 0 10px;color:#ff6b6b"></p>
+      <div class="action-bar" style="margin-top:4px">
+        <button type="button" class="btn btn-ghost btn-sm" id="toolsLaterBtn">Later</button>
+        <button type="button" class="btn btn-primary btn-sm" id="toolsInstallBtn">Download &amp; Install Now</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Optional Cookies Modal -->
   <div class="modal-backdrop hidden" id="cookiesModal" role="dialog" aria-modal="true" aria-labelledby="cookiesModalTitle">
     <div class="modal-card">
@@ -754,6 +793,6 @@
   </div>
 
   <div class="toast hidden" id="toast"></div>
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=23"></script>
 </body>
 </html>

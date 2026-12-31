@@ -204,10 +204,17 @@
         if (title) el.title = title;
       };
       setPill("pillYtdlp", true, "yt-dlp", `yt-dlp ${h.yt_dlp_version}${h.gallery_dl ? " + gallery-dl" : ""}`);
-      setPill("pillFfmpeg", h.ffmpeg, "FFmpeg", h.ffmpeg_version || "FFmpeg not found");
-      setPill("pillJs", Boolean(h.js_runtime), h.js_runtime || "No JS", h.js_runtime_version || "No JS runtime detected");
+      setPill("pillFfmpeg", h.ffmpeg, "FFmpeg", h.ffmpeg_version || "FFmpeg not found — click to install");
+      setPill("pillJs", Boolean(h.js_runtime), h.js_runtime || "No JS", h.js_runtime_version || "Deno not found — click to install");
       updateCookieButton(h.cookie_mode || "none");
       updateVpnTopIndicator(h.active_proxy || "");
+      state.lastHealth = h;
+      const missingFfmpeg = !h.ffmpeg || !h.ffprobe;
+      const missingDeno = !h.js_runtime;
+      if (h.is_windows && (missingFfmpeg || missingDeno) && !state.toolsPromptShown) {
+        state.toolsPromptShown = true;
+        openMissingToolsModal(h);
+      }
     } catch {}
   }
 
@@ -2157,6 +2164,25 @@
     $("appUpdateModal").addEventListener("click", (e) => {
       if (e.target === $("appUpdateModal")) $("appUpdateModal").classList.add("hidden");
     });
+
+    // Missing Media Tools Modal (FFmpeg + Deno)
+    $("pillFfmpeg").style.cursor = "pointer";
+    $("pillJs").style.cursor = "pointer";
+    $("pillFfmpeg").addEventListener("click", () => openMissingToolsModal(state.lastHealth));
+    $("pillJs").addEventListener("click", () => openMissingToolsModal(state.lastHealth));
+    $("setInstallToolsBtn").addEventListener("click", async () => {
+      $("settingsModal").classList.add("hidden");
+      await checkHealth();
+      openMissingToolsModal(state.lastHealth);
+    });
+    $("closeMissingToolsModal").addEventListener("click", () => $("missingToolsModal").classList.add("hidden"));
+    $("toolsLaterBtn").addEventListener("click", () => $("missingToolsModal").classList.add("hidden"));
+    $("missingToolsModal").addEventListener("click", (e) => {
+      if (e.target === $("missingToolsModal") && !$("toolsInstallBtn").disabled) {
+        $("missingToolsModal").classList.add("hidden");
+      }
+    });
+    $("toolsInstallBtn").addEventListener("click", startToolsInstall);
     $("setViewLogsBtn").addEventListener("click", async () => {
       $("logsModal").classList.remove("hidden");
       $("logsBody").textContent = "Loading logs…";
@@ -2437,6 +2463,109 @@
     } finally {
       btn.disabled = false;
       btn.textContent = "Test All Sites";
+    }
+  }
+
+  function openMissingToolsModal(health) {
+    const h = health || state.lastHealth || {};
+    const hasFf = Boolean(h.ffmpeg && h.ffprobe);
+    const hasJs = Boolean(h.js_runtime);
+    const ffBadge = $("toolBadgeFfmpeg");
+    const dnBadge = $("toolBadgeDeno");
+    ffBadge.className = `status-badge ${hasFf ? "done" : "error"}`;
+    ffBadge.textContent = hasFf ? "Installed" : "Missing";
+    dnBadge.className = `status-badge ${hasJs ? "done" : "error"}`;
+    dnBadge.textContent = hasJs ? `Installed (${h.js_runtime})` : "Missing";
+    $("toolsErrorText").classList.add("hidden");
+    $("toolsErrorText").textContent = "";
+    if (!_toolsPollTimer) {
+      $("toolsProgressBox").classList.add("hidden");
+    }
+    const btn = $("toolsInstallBtn");
+    if (hasFf && hasJs) {
+      btn.classList.add("hidden");
+      $("toolsLaterBtn").textContent = "Close";
+      $("missingToolsTitle").textContent = "Media Tools Ready";
+    } else if (h.is_windows === false) {
+      btn.classList.add("hidden");
+      $("toolsLaterBtn").textContent = "Close";
+      $("missingToolsTitle").textContent = "Required Media Tools Missing";
+      $("toolsErrorText").textContent = "Install ffmpeg and deno using your OS package manager (brew / apt).";
+      $("toolsErrorText").classList.remove("hidden");
+    } else {
+      btn.classList.remove("hidden");
+      btn.disabled = false;
+      const missingLabels = [];
+      if (!hasFf) missingLabels.push("FFmpeg");
+      if (!hasJs) missingLabels.push("Deno");
+      btn.textContent = `Download & Install ${missingLabels.join(" + ")}`;
+      $("toolsLaterBtn").textContent = "Later";
+      $("missingToolsTitle").textContent = "Required Media Tools Missing";
+    }
+    $("missingToolsModal").classList.remove("hidden");
+  }
+
+  let _toolsPollTimer = null;
+  async function startToolsInstall() {
+    const h = state.lastHealth || {};
+    const wantFf = !(h.ffmpeg && h.ffprobe);
+    const wantDeno = !h.js_runtime;
+    const btn = $("toolsInstallBtn");
+    const errEl = $("toolsErrorText");
+    errEl.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Installing…";
+    $("toolsProgressBox").classList.remove("hidden");
+    $("toolsStageText").textContent = "Starting fast parallel GitHub CDN download…";
+    $("toolsProgressFill").style.width = "2%";
+    $("toolsProgressDetail").textContent = "";
+
+    try {
+      const resp = await fetch("/api/tools/install", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ffmpeg: wantFf, deno: wantDeno }),
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        throw new Error(data.error || "Could not start installer.");
+      }
+      if (data.already_installed) {
+        await checkHealth();
+        openMissingToolsModal(state.lastHealth);
+        return;
+      }
+      if (_toolsPollTimer) clearInterval(_toolsPollTimer);
+      _toolsPollTimer = setInterval(async () => {
+        try {
+          const sResp = await fetch("/api/tools/install/status");
+          const st = await sResp.json();
+          $("toolsStageText").textContent = st.stage || "Working…";
+          $("toolsProgressFill").style.width = `${Math.max(0, Math.min(100, st.percent || 0))}%`;
+          $("toolsProgressDetail").textContent = st.detail || "";
+          if (!st.running && st.done) {
+            clearInterval(_toolsPollTimer);
+            _toolsPollTimer = null;
+            await checkHealth();
+            if (st.error) {
+              errEl.textContent = st.error;
+              errEl.classList.remove("hidden");
+              btn.disabled = false;
+              btn.textContent = "Retry Install";
+            } else {
+              showToast("FFmpeg & Deno installed! Ready to download.");
+              setTimeout(() => {
+                $("missingToolsModal").classList.add("hidden");
+              }, 800);
+            }
+          }
+        } catch {}
+      }, 300);
+    } catch (exc) {
+      errEl.textContent = exc.message || "Download failed.";
+      errEl.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Retry Install";
     }
   }
 

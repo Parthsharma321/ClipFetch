@@ -182,6 +182,10 @@ def _discover_extra_bin_dirs() -> list[Path]:
     portable_bin = EXE_DIR / "bin"
     if portable_bin.is_dir():
         dirs.append(portable_bin)
+    # Fallback user-writable bin/ (e.g. if installed in Program Files without admin rights)
+    data_bin = DATA_DIR / "bin"
+    if data_bin != portable_bin and data_bin.is_dir():
+        dirs.append(data_bin)
     if EXE_DIR not in dirs and getattr(sys, "frozen", False):
         dirs.append(EXE_DIR)
     local_app_data = os.environ.get("LOCALAPPDATA")
@@ -4148,6 +4152,7 @@ async def health() -> dict[str, Any]:
 
     return {
         "status": "ok",
+        "is_windows": os.name == "nt",
         "app_version": APP_VERSION,
         "yt_dlp_version": yt_dlp.version.__version__,
         "gallery_dl": has_gdl,
@@ -4732,3 +4737,318 @@ async def update_engine() -> dict[str, Any]:
     except Exception as exc:
         _append_log("EngineErr", str(exc))
         return {"ok": False, "message": str(exc)}
+
+
+TOOLS_INSTALL_LOCK = threading.Lock()
+TOOLS_INSTALL_STATE: dict[str, Any] = {
+    "running": False,
+    "percent": 0,
+    "stage": "",
+    "detail": "",
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
+    "speed_bps": 0,
+    "ffmpeg_ok": None,
+    "deno_ok": None,
+    "error": "",
+    "done": False,
+}
+
+
+def _choose_tools_bin_dir() -> Path:
+    """Prefer EXE_DIR/bin (matches Inno Setup {app}\\bin); fall back to DATA_DIR/bin if read-only."""
+    preferred = EXE_DIR / "bin"
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        probe = preferred / ".write_test"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return preferred
+    except Exception:
+        fallback = DATA_DIR / "bin"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def _resolve_ffmpeg_zip_url() -> str:
+    fallback = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip"
+    try:
+        r = requests.get(
+            "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest",
+            headers={"User-Agent": "ClipFetch"},
+            timeout=5,
+        )
+        if r.ok:
+            for asset in r.json().get("assets", []):
+                name = str(asset.get("name") or "")
+                url = str(asset.get("browser_download_url") or "")
+                if name.endswith("essentials_build.zip") and url:
+                    return url
+    except Exception:
+        pass
+    return fallback
+
+
+def _parallel_download_file(
+    url: str,
+    dest: Path,
+    on_bytes,
+    streams: int = 4,
+) -> tuple[bool, int, str]:
+    """Download url to dest using parallel HTTP Range requests with single-stream fallback."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    final_url = url
+    total_len = 0
+    accept_ranges = False
+    try:
+        hr = requests.head(url, headers={"User-Agent": BROWSER_UA}, allow_redirects=True, timeout=12)
+        final_url = hr.url or url
+        cl = hr.headers.get("Content-Length") or ""
+        if cl.isdigit():
+            total_len = int(cl)
+        accept_ranges = "bytes" in (hr.headers.get("Accept-Ranges") or "").lower()
+    except Exception:
+        pass
+
+    parts_dir = dest.parent / f".parts_{dest.stem}_{uuid.uuid4().hex[:6]}"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    part_paths: list[Path] = []
+
+    try:
+        use_multi = accept_ranges and total_len > 4 * 1024 * 1024 and streams > 1
+        ranges: list[tuple[int, int, Optional[int]]] = []
+        if use_multi:
+            chunk_size = (total_len + streams - 1) // streams
+            for i in range(streams):
+                start = i * chunk_size
+                if start >= total_len:
+                    break
+                end = min(total_len - 1, start + chunk_size - 1)
+                ranges.append((i, start, end))
+        else:
+            ranges.append((0, 0, None))
+
+        part_paths = [parts_dir / f"part_{i}" for i, _, _ in ranges]
+
+        def _fetch_chunk(item: tuple[int, int, Optional[int]]) -> None:
+            idx, start, end = item
+            hdrs = {"User-Agent": BROWSER_UA}
+            if end is not None:
+                hdrs["Range"] = f"bytes={start}-{end}"
+            p_path = parts_dir / f"part_{idx}"
+            last_err: Optional[Exception] = None
+            for attempt in range(3):
+                try:
+                    with requests.get(final_url, headers=hdrs, stream=True, timeout=(12, 45)) as r:
+                        r.raise_for_status()
+                        with open(p_path, "wb") as f:
+                            for chunk in r.iter_content(chunk_size=262144):
+                                if chunk:
+                                    f.write(chunk)
+                                    on_bytes(len(chunk))
+                    return
+                except Exception as exc:
+                    last_err = exc
+                    if p_path.exists():
+                        try:
+                            on_bytes(-p_path.stat().st_size)
+                            p_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    time.sleep(0.8 * (attempt + 1))
+            raise last_err or RuntimeError("Download failed")
+
+        with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+            list(pool.map(_fetch_chunk, ranges))
+
+        got = sum(p.stat().st_size for p in part_paths if p.exists())
+        if total_len > 0 and got != total_len:
+            return False, got, f"Incomplete download ({got} / {total_len} bytes)"
+
+        with open(dest, "wb") as out_f:
+            for p in part_paths:
+                with open(p, "rb") as in_f:
+                    shutil.copyfileobj(in_f, out_f, length=1048576)
+        return True, got, ""
+    except Exception as exc:
+        return False, 0, str(exc)
+    finally:
+        shutil.rmtree(parts_dir, ignore_errors=True)
+
+
+def _extract_wanted_from_zip(zip_path: Path, bin_dir: Path, wanted_names: set[str]) -> list[str]:
+    extracted: list[str] = []
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            fname = os.path.basename(info.filename)
+            if fname and fname.lower() in wanted_names:
+                dest_file = bin_dir / fname
+                with zf.open(info, "r") as src, open(dest_file, "wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1048576)
+                extracted.append(fname)
+    return extracted
+
+
+def _install_tools_worker(want_ffmpeg: bool, want_deno: bool) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    bin_dir = _choose_tools_bin_dir()
+    work_dir = TEMP_DIR / f"tools_{uuid.uuid4().hex[:8]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    lock = threading.Lock()
+    dl_counter = {"bytes": 0, "total": 0}
+    sw_start = time.time()
+    last_ui = {"t": 0.0}
+
+    tasks: list[dict[str, Any]] = []
+    if want_ffmpeg:
+        url = _resolve_ffmpeg_zip_url()
+        tasks.append({
+            "key": "ffmpeg",
+            "label": "FFmpeg + FFprobe",
+            "url": url,
+            "zip": work_dir / "ffmpeg.zip",
+            "wanted": {"ffmpeg.exe", "ffprobe.exe"},
+            "est": 119460000,
+        })
+    if want_deno:
+        tasks.append({
+            "key": "deno",
+            "label": "Deno JS runtime",
+            "url": "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip",
+            "zip": work_dir / "deno.zip",
+            "wanted": {"deno.exe"},
+            "est": 44230000,
+        })
+
+    dl_counter["total"] = sum(t["est"] for t in tasks)
+    labels = " + ".join(t["label"] for t in tasks)
+
+    def _update_ui(stage: str = "", force: bool = False) -> None:
+        now = time.time()
+        if not force and (now - last_ui["t"]) < 0.2:
+            return
+        last_ui["t"] = now
+        elapsed = max(0.05, now - sw_start)
+        got = max(0, dl_counter["bytes"])
+        tot = max(got, dl_counter["total"])
+        pct = min(96, int((got * 100) / tot)) if tot > 0 else 50
+        spd = int(got / elapsed)
+        with TOOLS_INSTALL_LOCK:
+            if stage:
+                TOOLS_INSTALL_STATE["stage"] = stage
+            TOOLS_INSTALL_STATE["percent"] = pct
+            TOOLS_INSTALL_STATE["downloaded_bytes"] = got
+            TOOLS_INSTALL_STATE["total_bytes"] = tot
+            TOOLS_INSTALL_STATE["speed_bps"] = spd
+            TOOLS_INSTALL_STATE["detail"] = f"{got / 1048576:.1f} / {tot / 1048576:.1f} MB  ({pct}%)  ·  {spd / 1048576:.2f} MB/s"
+
+    def _on_bytes(delta: int) -> None:
+        with lock:
+            dl_counter["bytes"] = max(0, dl_counter["bytes"] + delta)
+        _update_ui()
+
+    errors: list[str] = []
+    outcomes: dict[str, bool] = {"ffmpeg": not want_ffmpeg, "deno": not want_deno}
+
+    try:
+        with TOOLS_INSTALL_LOCK:
+            TOOLS_INSTALL_STATE.update({
+                "stage": f"Downloading {labels} (4x parallel GitHub CDN)...",
+                "percent": 2,
+                "detail": "Connecting to GitHub CDN…",
+            })
+
+        def _run_one(t: dict[str, Any]) -> None:
+            ok, _, err = _parallel_download_file(t["url"], t["zip"], _on_bytes, streams=4)
+            if not ok:
+                errors.append(f"{t['label']}: {err}")
+                outcomes[t["key"]] = False
+                return
+            try:
+                _update_ui(f"Extracting {t['label']} into {bin_dir.name}/...", force=True)
+                extracted = _extract_wanted_from_zip(t["zip"], bin_dir, t["wanted"])
+                if not extracted:
+                    errors.append(f"{t['label']}: archive did not contain expected executables")
+                    outcomes[t["key"]] = False
+                else:
+                    outcomes[t["key"]] = True
+                    _append_log("Tools", f"Installed {', '.join(extracted)} -> {bin_dir}")
+            except Exception as exc:
+                errors.append(f"{t['label']} extract failed: {exc}")
+                outcomes[t["key"]] = False
+
+        with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+            list(pool.map(_run_one, tasks))
+
+        _bootstrap_path()
+
+        with TOOLS_INSTALL_LOCK:
+            TOOLS_INSTALL_STATE.update({
+                "running": False,
+                "done": True,
+                "percent": 100 if not errors else TOOLS_INSTALL_STATE["percent"],
+                "stage": "Media tools installed!" if not errors else "Finished with errors",
+                "detail": f"Installed to {bin_dir}" if not errors else "; ".join(errors),
+                "ffmpeg_ok": outcomes["ffmpeg"],
+                "deno_ok": outcomes["deno"],
+                "error": "; ".join(errors),
+            })
+    except Exception as exc:
+        _append_log("ToolsErr", str(exc))
+        with TOOLS_INSTALL_LOCK:
+            TOOLS_INSTALL_STATE.update({
+                "running": False,
+                "done": True,
+                "stage": "Installation failed",
+                "detail": str(exc),
+                "error": str(exc),
+            })
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+@app.post("/api/tools/install")
+async def start_tools_install(payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    if os.name != "nt":
+        return {"ok": False, "error": "Automatic in-app installer is for Windows. Install ffmpeg and deno via your package manager."}
+    want_ffmpeg = True if payload is None else bool(payload.get("ffmpeg", True))
+    want_deno = True if payload is None else bool(payload.get("deno", True))
+    if not want_ffmpeg and not want_deno:
+        want_ffmpeg = not (_find_binary("ffmpeg") and _find_binary("ffprobe"))
+        want_deno = not _find_binary("deno")
+    if not want_ffmpeg and not want_deno:
+        return {"ok": True, "already_installed": True}
+
+    with TOOLS_INSTALL_LOCK:
+        if TOOLS_INSTALL_STATE["running"]:
+            return {"ok": True, "already_running": True}
+        TOOLS_INSTALL_STATE.update({
+            "running": True,
+            "done": False,
+            "percent": 1,
+            "stage": "Starting fast download…",
+            "detail": "",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "speed_bps": 0,
+            "ffmpeg_ok": None,
+            "deno_ok": None,
+            "error": "",
+        })
+
+    threading.Thread(target=_install_tools_worker, args=(want_ffmpeg, want_deno), daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+@app.get("/api/tools/install/status")
+async def get_tools_install_status() -> dict[str, Any]:
+    with TOOLS_INSTALL_LOCK:
+        snap = dict(TOOLS_INSTALL_STATE)
+    snap["ffmpeg"] = bool(_find_binary("ffmpeg"))
+    snap["ffprobe"] = bool(_find_binary("ffprobe"))
+    snap["js_runtime"] = "deno" if _find_binary("deno") else ("node" if _find_binary("node") else None)
+    return snap
