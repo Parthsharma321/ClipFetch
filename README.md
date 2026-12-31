@@ -33,7 +33,7 @@ Precompiled builds are organized into separate folders directly in `main`:
 
 | Platform | Folder | Build File | Size | Notes |
 | :--- | :--- | :--- | :---: | :--- |
-| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.1.1.exe`](./builds/pc/ClipFetch-Setup-v3.1.1.exe) | `35.58 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
+| **Windows Installer (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch-Setup-v3.1.1.exe`](./builds/pc/ClipFetch-Setup-v3.1.1.exe) | `35.60 MB` | **Recommended** — Branded setup wizard, registers in **Installed apps**, Start Menu & Desktop shortcuts, clean uninstaller |
 | **Windows Portable (`x64`)** | [`builds/pc/`](./builds/pc/) | [`ClipFetch.exe`](./builds/pc/ClipFetch.exe) | `33.96 MB` | Standalone windowed GUI executable *(no installation, zero console popups)* |
 | **Android (`arm64-v8a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.1.1-app-arm64-v8a-release.apk`](./builds/android/ClipFetch-v4.1.1-app-arm64-v8a-release.apk) | `59.61 MB` | Recommended for modern 64-bit phones *(100% offline, no PC needed)* |
 | **Android (`armeabi-v7a`)** | [`builds/android/`](./builds/android/) | [`ClipFetch-v4.1.1-app-armeabi-v7a-release.apk`](./builds/android/ClipFetch-v4.1.1-app-armeabi-v7a-release.apk) | `53.27 MB` | For older 32-bit Android devices |

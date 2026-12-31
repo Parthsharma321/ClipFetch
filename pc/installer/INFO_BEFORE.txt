@@ -18,15 +18,16 @@ SUPPORTED PLATFORMS
   • TikTok       — Watermark-free HD/SD videos & photo slideshows
 
 
-WHAT'S NEW IN v3.0.0 (FULL ANDROID v4.0.3 PARITY)
-  • Added Snapchat (watermark-free .1034 videos + .1023 photo stories)
-  • Added TikTok (watermark-free HD/SD videos + photo slideshows)
-  • Added Instagram & Facebook Stories with multi-select carousel
-  • Added VPN & Network Control modal (live IP/country, Test All 7 Sites,
-    and Custom Proxy Profiles for Snapchat & TikTok)
-  • Added Raw Formats Photo filter + all story items listed in Raw mode
-  • Added built-in GitHub Releases App Updater (auto-check + Settings)
-  • Auto-clears previous media/preview on link fetch errors
+WHAT'S NEW IN v3.1.1
+  • Fixed leftover background process bug on window close so updates
+    and uninstalls never stall on "ClipFetch is still running"
+  • Installer now automatically stops any old or background ClipFetch
+    process before installing, upgrading, or uninstalling
+  • Full Instagram & Facebook mixed photo + video carousels with
+    video + audio muxing, playlist_items slide fixes & raw format URLs
+  • Snapchat 24-hour stories sorted chronologically (oldest -> newest)
+  • Scoped PC auto-updater to PC releases (pc-v*) & scrollable modals
+  • Full platform parity: Snapchat, TikTok, FB Stories & VPN Control
 
 
 WHAT THIS INSTALLER DOES

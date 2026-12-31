@@ -158,7 +158,7 @@ def main() -> None:
     try:
         import webview
 
-        webview.create_window(
+        window = webview.create_window(
             title=f"{APP_NAME} v{APP_VERSION} — by {APP_AUTHOR}",
             url=url,
             width=1280,
@@ -167,6 +167,18 @@ def main() -> None:
             background_color="#0c0e12",
             text_select=True,
         )
+
+        def _on_closed() -> None:
+            srv = server_holder.get("server")
+            if srv is not None:
+                srv.should_exit = True
+                srv.force_exit = True
+
+        try:
+            window.events.closed += _on_closed
+        except Exception:
+            pass
+
         # Allow file downloads straight to the user's Downloads folder inside WebView2
         webview.settings["ALLOW_DOWNLOADS"] = True
         webview.start(private_mode=False)
@@ -177,7 +189,16 @@ def main() -> None:
         srv = server_holder.get("server")
         if srv is not None:
             srv.should_exit = True
-        time.sleep(0.25)
+            srv.force_exit = True
+        server_thread.join(timeout=1.5)
+        try:
+            if sys.stdout is not None:
+                sys.stdout.flush()
+            if sys.stderr is not None:
+                sys.stderr.flush()
+        except Exception:
+            pass
+        os._exit(0)
 
 
 if __name__ == "__main__":
