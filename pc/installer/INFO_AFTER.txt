@@ -16,8 +16,8 @@ HELPFUL TIPS
   • Open Settings (top-right gear icon) to switch Light / Dark theme,
     toggle default H.264 compatibility, view live logs, update yt-dlp,
     or check for ClipFetch app updates from GitHub Releases.
-  • For 1080p/4K merges, MP3/FLAC/WAV conversions, GIF export,
-    and frame-accurate cutting, make sure ffmpeg is on your PATH.
+  • FFmpeg, FFprobe & Deno are installed automatically into ClipFetch\bin
+    (or reused from your system PATH) and removed cleanly if you uninstall.
   • Your downloaded files are saved to your system Downloads folder
     and are never touched when updating ClipFetch.
 
